@@ -17,3 +17,14 @@ generate: $(CONTROLLER_GEN)
 manifests: $(CONTROLLER_GEN)
 	$(CONTROLLER_GEN) crd paths=./api/... output:crd:artifacts:config=config/crd/bases
 	$(CONTROLLER_GEN) rbac:roleName=manager-role paths=./internal/controller output:rbac:artifacts:config=config/rbac
+
+ENVTEST ?= $(CURDIR)/bin/setup-envtest
+ENVTEST_VERSION := v0.0.0-20261123162629-4fe44a3d3877
+
+$(ENVTEST):
+	@mkdir -p $(dir $@)
+	GOBIN=$(dir $@) go install sigs.k8s.io/controller-runtime/tools/setup-envtest@$(ENVTEST_VERSION)
+
+.PHONY: test
+test: $(ENVTEST)
+	KUBEBUILDER_ASSETS="$$($(ENVTEST) use 1.33.0 --bin-dir $(CURDIR)/bin -p path)" go test ./...
