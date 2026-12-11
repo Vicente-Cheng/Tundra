@@ -1,0 +1,175 @@
+package controller
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+
+	"fmt"
+	jsonpatch "github.com/evanphx/json-patch/v5"
+	app "k8s.io/api/apps/v1"
+	v1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/strategicpatch"
+	"k8s.io/utils/ptr"
+	api "github.com/Vicente-Cheng/Tundra/api/v1alpha1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+const exportLabel = "storage.polr.io/export-uid"
+
+func resourceName(e *api.NFSExport) string { return "nfs-" + string(e.UID) }
+func childMeta(e *api.NFSExport) metav1.ObjectMeta {
+	return metav1.ObjectMeta{Name: resourceName(e), Namespace: e.Namespace, Labels: map[string]string{exportLabel: string(e.UID)}}
+}
+func digest(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
+func exportConfig(e *api.NFSExport) string {
+	return fmt.Sprintf(`[server]
+mount_port = 20048
+handle_key_file = "/run/secrets/arcticwolf/handle.key"
+
+[[exports]]
+name = %q
+uid = 1
+backend = "local"
+path = "/srv/export"
+read_only = %t
+squash = %q
+`, e.Spec.ExportPath, ptr.Deref(e.Spec.ReadOnly, true), e.Spec.Squash)
+}
+
+func desiredDeployment(e *api.NFSExport, image, config string) *app.Deployment {
+	meta := childMeta(e)
+	ro := ptr.Deref(e.Spec.ReadOnly, true)
+	container := v1.Container{
+		Name: "arcticwolf", Image: image,
+		SecurityContext: &v1.SecurityContext{
+			RunAsUser:                ptr.To(int64(0)),
+			AllowPrivilegeEscalation: ptr.To(false),
+			Capabilities: &v1.Capabilities{
+				Add: []v1.Capability{"DAC_READ_SEARCH", "SETUID", "SETGID", "NET_BIND_SERVICE"},
+			},
+		},
+		VolumeMounts: []v1.VolumeMount{
+			{Name: "data", MountPath: "/srv/export", ReadOnly: ro},
+			{Name: "config", MountPath: "/etc/arcticwolf", ReadOnly: true},
+			{Name: "key", MountPath: "/run/secrets/arcticwolf", ReadOnly: true},
+		},
+		ReadinessProbe: &v1.Probe{ProbeHandler: v1.ProbeHandler{
+			TCPSocket: &v1.TCPSocketAction{Port: intstr.FromInt(2049)},
+		}},
+		Resources: v1.ResourceRequirements{
+			Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("512Mi"), v1.ResourceCPU: resource.MustParse("500m")},
+			Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("2Gi")},
+		},
+	}
+	pod := v1.PodTemplateSpec{
+		ObjectMeta: metav1.ObjectMeta{
+			Labels:      meta.Labels,
+			Annotations: map[string]string{"storage.polr.io/config-sha256": digest([]byte(config))},
+		},
+		Spec: v1.PodSpec{
+			AutomountServiceAccountToken: ptr.To(false),
+			Containers:                   []v1.Container{container},
+			Volumes: []v1.Volume{
+				{Name: "data", VolumeSource: v1.VolumeSource{PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+					ClaimName: e.Spec.Source.PersistentVolumeClaim.ClaimName, ReadOnly: ro,
+				}}},
+				{Name: "config", VolumeSource: v1.VolumeSource{ConfigMap: &v1.ConfigMapVolumeSource{
+					LocalObjectReference: v1.LocalObjectReference{Name: meta.Name},
+				}}},
+				{Name: "key", VolumeSource: v1.VolumeSource{Secret: &v1.SecretVolumeSource{
+					SecretName: meta.Name, DefaultMode: ptr.To(int32(0400)),
+				}}},
+			},
+		},
+	}
+	return &app.Deployment{
+		ObjectMeta: meta,
+		Spec: app.DeploymentSpec{
+			Replicas: ptr.To(int32(1)),
+			Selector: &metav1.LabelSelector{MatchLabels: meta.Labels},
+			Strategy: app.DeploymentStrategy{Type: app.RecreateDeploymentStrategyType},
+			Template: pod,
+		},
+	}
+}
+
+func desiredService(e *api.NFSExport) *v1.Service {
+	meta := childMeta(e)
+	svc := &v1.Service{ObjectMeta: meta, Spec: v1.ServiceSpec{Type: v1.ServiceTypeClusterIP, Selector: meta.Labels}}
+	if e.Spec.Service.Type == "LoadBalancer" {
+		svc.Spec.Type = v1.ServiceTypeLoadBalancer
+		svc.Spec.LoadBalancerSourceRanges = e.Spec.Service.LoadBalancerSourceRanges
+	}
+	for _, p := range []struct {
+		name string
+		port int32
+	}{{"portmap", 111}, {"nfs", 2049}, {"mount", 20048}} {
+		svc.Spec.Ports = append(svc.Spec.Ports, v1.ServicePort{Name: p.name, Port: p.port, Protocol: v1.ProtocolTCP, TargetPort: intstr.FromInt32(p.port)})
+	}
+	return svc
+}
+
+// Use optimistic concurrency on existing children. Never adopt an unrelated object.
+func (r *NFSExportReconciler) apply(ctx context.Context, e *api.NFSExport, obj client.Object) error {
+	if err := ctrl.SetControllerReference(e, obj, r.Scheme); err != nil {
+		return err
+	}
+	// Keep only the controller's last desired configuration. A three-way patch
+	// can remove previously set fields (including readOnly when it becomes
+	// false) while preserving allocated Service addresses and API defaults.
+	const lastApplied = "storage.polr.io/last-applied"
+	desired, err := json.Marshal(obj)
+	if err != nil {
+		return err
+	}
+	obj.SetAnnotations(map[string]string{lastApplied: string(desired)})
+	live := obj.DeepCopyObject().(client.Object)
+	err = r.Get(ctx, client.ObjectKeyFromObject(obj), live)
+	if apierrors.IsNotFound(err) {
+		return r.Create(ctx, obj)
+	}
+	if err != nil {
+		return err
+	}
+	if !metav1.IsControlledBy(live, e) {
+		return fmt.Errorf("%T %s has a different owner", obj, obj.GetName())
+	}
+	current, err := json.Marshal(live)
+	if err != nil {
+		return err
+	}
+	modified, err := json.Marshal(obj)
+	if err != nil {
+		return err
+	}
+	schema, err := strategicpatch.NewPatchMetaFromStruct(obj)
+	if err != nil {
+		return err
+	}
+	original := []byte(live.GetAnnotations()[lastApplied])
+	patch, err := strategicpatch.CreateThreeWayMergePatch(original, modified, current, schema, true)
+	if err != nil {
+		return err
+	}
+	if string(patch) == "{}" {
+		// Callers consume the current rollout and Service status.
+		return r.Get(ctx, client.ObjectKeyFromObject(obj), obj)
+	}
+	// Prevent applying a stale patch to a concurrently updated or replaced child.
+	precondition, err := json.Marshal(map[string]any{"metadata": map[string]string{"resourceVersion": live.GetResourceVersion()}})
+	if err != nil {
+		return err
+	}
+	patch, err = jsonpatch.MergePatch(patch, precondition)
+	if err != nil {
+		return err
+	}
+	return r.Patch(ctx, obj, client.RawPatch(types.StrategicMergePatchType, patch))
+}
