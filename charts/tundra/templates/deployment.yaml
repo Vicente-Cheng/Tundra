@@ -1,0 +1,47 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "tundra.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {{- include "tundra.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "tundra.selector" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}
+      {{- with .Values.controller.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: manager
+          image: {{ required "controller.image is required" .Values.controller.image | quote }}
+          imagePullPolicy: {{ .Values.controller.imagePullPolicy }}
+          args:
+            - --leader-elect
+            - --health-probe-bind-address=:8081
+          env:
+            - name: ARCTICWOLF_IMAGE
+              value: {{ required "exporter.image is required" .Values.exporter.image | quote }}
+          ports:
+            - name: probes
+              containerPort: 8081
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: probes
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: probes
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
