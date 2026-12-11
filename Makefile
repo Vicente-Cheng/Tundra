@@ -2,3 +2,17 @@
 build:
 	@mkdir -p bin
 	go build -o bin/manager ./cmd
+
+CONTROLLER_GEN ?= $(CURDIR)/bin/controller-gen-v0.18.0
+
+$(CONTROLLER_GEN):
+	@mkdir -p $(dir $@)
+	GOBIN=$(dir $@) go install sigs.k8s.io/controller-tools/cmd/controller-gen@v0.18.0
+	mv $(dir $@)controller-gen $@
+
+.PHONY: generate manifests
+generate: $(CONTROLLER_GEN)
+	$(CONTROLLER_GEN) object paths=./api/...
+
+manifests: $(CONTROLLER_GEN)
+	$(CONTROLLER_GEN) crd paths=./api/... output:crd:artifacts:config=config/crd/bases

@@ -1,0 +1,13 @@
+apiVersion: storage.polr.io/v1alpha1
+kind: NFSExport
+metadata:
+  name: reports
+spec:
+  source:
+    persistentVolumeClaim:
+      claimName: reports-data
+  exportPath: /reports
+  readOnly: true
+  squash: root
+  service:
+    type: ClusterIP

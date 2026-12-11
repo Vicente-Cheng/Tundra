@@ -8,4 +8,13 @@ layout:
 - go.kubebuilder.io/v4
 projectName: nfsexport-controller
 repo: github.com/Vicente-Cheng/Tundra
+resources:
+- api:
+    crdVersion: v1
+    namespaced: true
+  domain: polr.io
+  group: storage
+  kind: NFSExport
+  path: github.com/Vicente-Cheng/Tundra/api/v1alpha1
+  version: v1alpha1
 version: "3"
