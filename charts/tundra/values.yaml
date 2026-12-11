@@ -1,0 +1,8 @@
+controller:
+  # Build and preload this tag, or set a registry reference reachable by the nodes.
+  image: tundra-controller:v0.1.0
+  imagePullPolicy: IfNotPresent
+  imagePullSecrets: []
+exporter:
+  # The exporter runs in the NFSExport namespace, using its default ServiceAccount.
+  image: arcticwolf:a3d078d
