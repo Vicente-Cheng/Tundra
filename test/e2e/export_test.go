@@ -138,6 +138,10 @@ func checksum(path string) string {
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
+var _ = BeforeSuite(func() {
+	Expect(os.Getenv("TUNDRA_MOUNT_ROOT")).NotTo(BeEmpty(), "Run make test-e2e on a disposable k3s host")
+})
+
 var _ = Describe("Existing PVC", Ordered, func() {
 	var reports api.NFSExport
 	var path, sum, claimUID string
