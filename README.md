@@ -165,7 +165,7 @@ helm uninstall tundra -n tundra-system
 
 Use Go 1.24 and Kubebuilder v4. After changing API or RBAC markers, run
 `make generate manifests` and commit the generated files, including the chart
-updates. `make test` runs envtest with Kubernetes 1.33.
+updates. `make test` runs envtest with Kubernetes 1.37.
 
 ```sh
 make generate manifests build test
@@ -215,3 +215,70 @@ artifact from GitHub Actions for NFSExport status, events, and Pod logs.
 | E05–E08 | Access updates take effect, root and all squash map UIDs correctly, and two PVCs keep their data separate. |
 | E09–E10 | Direct I/O through the same open file descriptor succeeds after exporter and controller restarts. |
 | E11–E13 | Deleting an export removes its child resources and preserves the PVC UID and data. Uninstalling the chart preserves the CRD, the other export, and the source data. |
+
+### Nightly NFS matrix
+
+[Nightly NFS](.github/workflows/nightly.yml) runs daily at 04:00 Taipei time
+(20:00 UTC), on manual dispatch, and on pull requests that change the workflow,
+cluster setup, or end-to-end tests. It resolves the ArcticWolf head tag once
+and uses the same digest across all four jobs. A failure in one job leaves
+the others running.
+
+The nightly k3s jobs track the [stable Kubernetes release](https://dl.k8s.io/release/stable.txt)
+(N) and the two preceding minor versions. Each run selects the latest stable
+patch from each [k3s channel](https://update.k3s.io/v1-release/channels) and
+uses the corresponding `1.<minor>.0` envtest assets. If the newest channel
+is not available yet, CI warns and uses the previous minor as N. Missing
+versions within the window fail the run. Run `python3 ci/kubernetes_matrix.py`
+to see the current selection. The workflow summary records the exact versions.
+
+The regular CI jobs use fixed Kubernetes 1.37 versions. The multi-node job
+uses the node image pinned by digest in `ci/kind-image` independently of the
+rolling k3s matrix.
+
+| Cluster | Kubernetes | Coverage |
+| --- | --- | --- |
+| Single-node k3s | N, N-1, N-2 | Controller tests with the matching envtest minor version and E01–E13 |
+| kind with two workers | 1.37.0 | E14–E19 on separate worker networks |
+
+Each k3s job installs a cluster directly on its own GitHub-hosted Ubuntu VM.
+The multi-node job runs two kind workers on a separate VM. Both workers
+share that VM's Linux kernel. Each worker has its own network namespace
+and ext4 storage directory. The runner uses `nsenter` to
+mount the Service through each worker's network. This exercises cross-node
+routing and PVC placement. It does not simulate independent host failures.
+
+| Tests | What they verify |
+| --- | --- |
+| E14–E15 | The exporter runs on the node that first mounted the RWO claim. Both workers can read the seeded data. |
+| E16 | Each client writes a separate 16 MiB file and verifies the peer's file by SHA-256. |
+| E17 | A client writes through one descriptor during exporter replacement. The other client checks the complete sequence after recovery. |
+| E18 | A Helm upgrade of the same chart changes the controller pull policy and rolls out the manager. A new export generation reconciles while the original file handle stays usable. |
+| E19 | Three more create/delete cycles clean up child resources and preserve the PVC UID and original data. |
+
+To reproduce a job, use a fresh VM as described above. Copy the full image
+reference from the workflow summary or the job's `image.txt` artifact into
+`TUNDRA_EXPORTER_IMAGE` and export it. Leave it unset to resolve the latest
+head image. Install Helm with `ci/install-tool.sh helm`, then set the paths.
+
+```sh
+export PATH="$PWD/bin:$PATH"
+export KUBECONFIG="$PWD/bin/kubeconfig"
+```
+
+For a single-node run, select the k3s release and matching envtest minor.
+
+```sh
+make test ENVTEST_K8S_VERSION=1.37.0
+K3S_VERSION=v1.37.3+k3s1 ci/setup-k3s.sh
+make test-e2e
+```
+
+For a multi-node run, use a separate VM with kubectl, nsenter, and Docker
+running in rootful mode.
+
+```sh
+ci/install-tool.sh kind
+ci/setup-kind.sh
+TUNDRA_CLUSTER=kind make test-e2e
+```
