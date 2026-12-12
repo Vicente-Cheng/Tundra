@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
-# Target a disposable single-node k3s cluster on this Linux host.
+# Target a disposable k3s or kind cluster on this Linux host.
 set -euo pipefail
-: "${KUBECONFIG:?Set KUBECONFIG to the test k3s admin config}"
+: "${KUBECONFIG:?Set KUBECONFIG to the test cluster admin config}"
 if [[ $(id -u) == 0 || $(id -u) == 65534 ]]; then
   echo "Use an ordinary account with passwordless sudo for the squash tests" >&2
   exit 1
 fi
+cluster=${TUNDRA_CLUSTER:-k3s}
+case "$cluster" in
+  k3s|kind) ;;
+  *) echo "Expected TUNDRA_CLUSTER=k3s or kind" >&2; exit 2 ;;
+esac
 sudo -n true
 mkdir -p bin
 export TUNDRA_MOUNT_ROOT
@@ -23,6 +28,9 @@ cleanup() {
   status=$?
   set +e
   if (( status != 0 )); then
+    kubectl get nodes -o wide > "$logs/nodes.txt"
+    kubectl get pv -o wide > "$logs/volumes.txt"
+    kubectl -n tundra-e2e get pvc -o wide > "$logs/claims.txt"
     helm get manifest tundra -n tundra-system > "$logs/manager.yaml"
     kubectl -n tundra-e2e get nfsexports -o yaml > "$logs/exports.yaml"
     kubectl -n tundra-e2e get pods -o wide > "$logs/pods.txt"
@@ -48,14 +56,18 @@ trap cleanup EXIT
 
 exporter=$(ci/exporter-image.sh)
 echo "$exporter" | tee "$logs/image.txt"
-sudo -n k3s crictl pull "$exporter"
 controller="tundra-controller:$(git rev-parse HEAD)"
 docker build -t "$controller" .
-docker save "$controller" | sudo -n k3s ctr images import -
+if [[ "$cluster" == kind ]]; then
+  kind load docker-image --name tundra "$controller"
+else
+  sudo -n k3s crictl pull "$exporter"
+  docker save "$controller" | sudo -n k3s ctr images import -
+fi
 helm package charts/tundra -d bin
 version=$(helm show chart charts/tundra | awk '/^version:/ {print $2}')
 helm install tundra "bin/tundra-$version.tgz" -n tundra-system --create-namespace \
   --set-string controller.image="$controller" --set-string exporter.image="$exporter" \
   --atomic --wait --timeout 3m
 release_created=true
-go test -tags=e2e -count=1 -timeout=20m -v ./test/e2e -ginkgo.v
+go test -tags=e2e -count=1 -timeout=20m -v ./test/e2e -ginkgo.v -ginkgo.label-filter="$cluster" -ginkgo.fail-on-empty

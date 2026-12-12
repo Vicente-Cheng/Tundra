@@ -52,6 +52,12 @@ func create(manifest string) {
 // Mount the PVC directly in a new Pod before and after its NFS export.
 func directChecksum(claim string, seed bool) string {
 	GinkgoHelper()
+	sum, _ := inspectClaim(claim, seed)
+	return sum
+}
+
+func inspectClaim(claim string, seed bool) (string, string) {
+	GinkgoHelper()
 	if seed {
 		create(fmt.Sprintf(`apiVersion: v1
 kind: PersistentVolumeClaim
@@ -59,7 +65,6 @@ metadata:
   name: %s
 spec:
   accessModes: [ReadWriteOnce]
-  storageClassName: local-path
   resources:
     requests:
       storage: 64Mi
@@ -89,9 +94,10 @@ spec:
 		kubectl("exec", "inspector", "--", "sh", "-ec",
 			"chmod 0777 /data && dd if=/dev/urandom of=/data/known-file bs=4096 count=1 && chmod 0644 /data/known-file")
 	}
+	node := kubectl("get", "pod/inspector", "-o", "jsonpath={.spec.nodeName}")
 	sum := strings.Fields(kubectl("exec", "inspector", "--", "sha256sum", "/data/known-file"))[0]
 	kubectl("delete", "pod/inspector", "--wait", "--grace-period=1")
-	return sum
+	return sum, node
 }
 
 func readyExport(name string) api.NFSExport {
@@ -123,12 +129,18 @@ spec:
 }
 
 func mount(export api.NFSExport) string {
+	return mountFrom(export, export.Name)
+}
+
+func mountFrom(export api.NFSExport, name string, prefix ...string) string {
 	GinkgoHelper()
-	path := filepath.Join(os.Getenv("TUNDRA_MOUNT_ROOT"), export.Name)
+	path := filepath.Join(os.Getenv("TUNDRA_MOUNT_ROOT"), name)
 	Expect(os.Mkdir(path, 0755)).To(Succeed())
 	ep := export.Status.Endpoint
 	options := "rw," + strings.Join(ep.MountOptions, ",")
-	command("", "sudo", "-n", "mount", "-t", "nfs", "-o", options, ep.Server+":"+ep.Share, path)
+	args := append([]string{"-n"}, prefix...)
+	args = append(args, "mount", "-t", "nfs", "-o", options, ep.Server+":"+ep.Share, path)
+	command("", "sudo", args...)
 	return path
 }
 
@@ -139,10 +151,10 @@ func checksum(path string) string {
 }
 
 var _ = BeforeSuite(func() {
-	Expect(os.Getenv("TUNDRA_MOUNT_ROOT")).NotTo(BeEmpty(), "Run make test-e2e on a disposable k3s host")
+	Expect(os.Getenv("TUNDRA_MOUNT_ROOT")).NotTo(BeEmpty(), "Run make test-e2e on a disposable Linux host")
 })
 
-var _ = Describe("Existing PVC", Ordered, func() {
+var _ = Describe("Existing PVC", Label("k3s"), Ordered, func() {
 	var reports api.NFSExport
 	var path, sum, claimUID string
 
