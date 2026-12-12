@@ -8,11 +8,35 @@ Secret. Deleting the export leaves the PVC and its data intact.
 
 ## Install with Helm
 
-Run the commands from the repository root. You need Helm 3, a kubeconfig that
-allows you to create CRDs and ClusterRoles, and two images that your nodes can
-pull. Install one controller release per cluster. It watches all namespaces.
+Use Helm 3.8 or later with OCI support, Linux amd64 nodes, and a kubeconfig
+that allows you to create CRDs and ClusterRoles. Install one controller release
+per cluster. It watches all namespaces.
 
-### Prepare the images
+### Install a published chart
+
+Choose a version from [GitHub Releases](https://github.com/Vicente-Cheng/Tundra/releases).
+The examples use `0.1.0` as a placeholder. If there are no releases yet, use
+the source installation below. A published chart includes the CRD, RBAC and
+both tested images pinned by digest. Helm pulls it directly from GHCR.
+
+```sh
+CHART=oci://ghcr.io/vicente-cheng/charts/tundra
+VERSION=0.1.0
+helm upgrade --install tundra "$CHART" --version "$VERSION" \
+  --namespace tundra-system --create-namespace --wait --timeout 3m
+kubectl -n tundra-system get deployment tundra
+```
+
+For a private chart, run `helm registry login ghcr.io` with a token that can
+read packages. The cluster also needs access to both container images.
+If you prefer to verify the archive locally, download `tundra-<version>.tgz`
+and `SHA256SUMS` from the same GitHub Release. Run `sha256sum -c SHA256SUMS`
+in the download directory and pass the verified file to Helm in place of
+`"$CHART" --version "$VERSION"`.
+
+### Install from source
+
+Run the following commands from the repository root.
 
 For a Linux amd64 development cluster, use the published controller and
 ArcticWolf images. After the first successful publication, resolve both
@@ -60,7 +84,7 @@ For a private registry, set `controller.imagePullSecrets: [{name: regcred}]` in
 your Helm values. The exporter runs in the PVC's namespace. Configure the pull
 secret on the default ServiceAccount in that namespace.
 
-### Install the controller
+#### Install the local chart
 
 ```sh
 helm upgrade --install tundra ./charts/tundra \
@@ -127,13 +151,19 @@ the one you recorded.
 
 ## Upgrade or uninstall
 
-Helm installs the CRD on the first installation. If a new chart changes the
-schema, apply the CRD from the new chart before running `helm upgrade` with
-the image references for that release.
+Helm installs the CRD on the first installation. When upgrading a published
+chart, set `CHART` and `VERSION` to the desired release as above. Review any
+schema changes before applying the CRD. Include any custom values you still
+need when upgrading.
 
 ```sh
-kubectl apply --server-side -f charts/tundra/crds/
+helm show crds "$CHART" --version "$VERSION" | kubectl apply --server-side -f -
+helm upgrade tundra "$CHART" --version "$VERSION" -n tundra-system --wait
 ```
+
+For a source installation, apply the CRD with
+`kubectl apply --server-side -f charts/tundra/crds/` and repeat the local
+chart installation with the desired image references.
 
 Uninstalling the controller leaves the CRD, existing NFSExport resources, and
 exporters in place. To stop sharing the example PVC, first run
@@ -206,8 +236,46 @@ back by digest to verify its image ID. Only the publish job has
 | Push a version tag such as `v1.2.3` or `v1.2.3-rc.1` | The matching version tag only |
 | Pull request | Test publication against a temporary registry on the runner. No GHCR push. |
 
-Use the digest in the job summary to pin a deployment. Version tags publish
-the controller only. The chart and ArcticWolf have independent release cycles.
+### Publish a release
+
+A maintainer chooses the version and pushes a **new Git tag** on a tested
+commit. Regular main pushes, schedules and manual runs publish development
+images only. A tag such as `v0.1.0-rc.1` creates a prerelease. Use a separate
+tag such as `v0.1.0` for the stable release. Use SemVer without build metadata.
+The example assumes `origin` is the release repository.
+
+```sh
+git fetch origin main
+git log -1 --oneline origin/main
+TAG=v0.1.0-rc.1
+git tag -a "$TAG" origin/main -m "Tundra $TAG"
+git push origin "refs/tags/$TAG"
+```
+
+For this example, [CI](.github/workflows/ci.yml) performs these steps.
+
+1. Run the controller, lint, Helm and single-node NFS checks. The release
+   uses the ArcticWolf digest resolved from `head` for this run.
+2. Publish the tested controller as `ghcr.io/vicente-cheng/tundra-controller:v0.1.0-rc.1`
+   and verify its digest. The `head` tag stays unchanged.
+3. Stage a copy of the chart with version `0.1.0-rc.1`, appVersion
+   `v0.1.0-rc.1` and both image digests. Run Helm lint and render checks,
+   push to `oci://ghcr.io/vicente-cheng/charts`, then pull
+   `charts/tundra` back and compare the archive. The source chart is unchanged.
+4. Create a GitHub prerelease with generated notes, the install command,
+   both image references, `tundra-0.1.0-rc.1.tgz` and `SHA256SUMS`.
+   Stable tags follow the same process without the prerelease flag.
+
+Only the package job needs `packages: write`. The GitHub Release job has
+`contents: write` and runs after the package job succeeds. Both use the
+built-in `GITHUB_TOKEN`. After the first release, check the chart and image
+package visibility separately before advertising anonymous installs.
+
+If a step fails, inspect the run and rerun failed jobs while the artifacts
+are available. A retry verifies existing versions and refuses to replace
+different content. If the source or image digests must change, publish a new
+version. Pull requests test the OCI round trip in a temporary registry and
+capture the release command locally without creating a GitHub Release.
 
 ### Pull request checks
 
