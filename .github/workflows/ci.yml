@@ -68,6 +68,8 @@ jobs:
           PATH="$PWD/bin:$PATH" ci/check-chart.sh
 
   e2e-nfs:
+    outputs:
+      exporter: ${{ steps.nfs.outputs.exporter }}
     needs: [lint, controller, helm]
     timeout-minutes: 40
     runs-on: ubuntu-24.04
@@ -81,7 +83,10 @@ jobs:
       - run: ci/install-tool.sh helm
       - run: ci/setup-k3s.sh
       - name: Install the packaged chart and run E01–E13
-        run: PATH="$PWD/bin:$PATH" KUBECONFIG="$PWD/bin/kubeconfig" make test-e2e
+        id: nfs
+        run: |
+          PATH="$PWD/bin:$PATH" KUBECONFIG="$PWD/bin/kubeconfig" make test-e2e
+          echo "exporter=$(cat bin/e2e-logs/image.txt)" >> "$GITHUB_OUTPUT"
       - name: Save the controller archive imported into k3s
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -99,12 +104,12 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  publish-controller:
+  publish-packages:
     needs: e2e-nfs
     if: >-
       github.event_name != 'pull_request' && !github.event.deleted &&
       (github.ref == 'refs/heads/main' ||
-       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
+       (github.event_name == 'push' && github.event.created && startsWith(github.ref, 'refs/tags/v')))
     permissions:
       contents: read
       packages: write
@@ -135,6 +140,16 @@ jobs:
             export MAIN_SHA
           fi
           ci/publish-controller.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/tundra-controller"
+      - name: Publish the versioned OCI chart and verify the downloaded archive
+        if: github.ref_type == 'tag'
+        env:
+          TUNDRA_EXPORTER_IMAGE: ${{ needs.e2e-nfs.outputs.exporter }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ci/install-tool.sh helm
+          export PATH="$PWD/bin:$PATH"
+          echo "$GH_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          ci/publish-chart.sh "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"
 
   test-publication:
     needs: e2e-nfs
