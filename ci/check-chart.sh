@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+chart=charts/tundra
+helm lint --strict "$chart"
+mkdir -p bin
+helm package "$chart" -d bin
+archive="bin/tundra-$(helm show chart "$chart" | awk '/^version:/ {print $2}').tgz"
+helm template smoke "$archive" -n tundra-check --include-crds \
+  --set-string controller.image=example.org/tundra:test \
+  --set-string exporter.image=example.org/arcticwolf:test > bin/rendered.yaml
+# envtest installs the CRD into an API server and exercises its schema.
+kubeconform -strict -summary -kubernetes-version 1.33.0 \
+  -skip CustomResourceDefinition bin/rendered.yaml
+python3 - <<'PY'
+import yaml
+with open("bin/rendered.yaml") as f:
+    objects = {item["kind"]: item for item in yaml.safe_load_all(f) if item}
+assert objects["CustomResourceDefinition"]["metadata"]["name"] == "nfsexports.storage.polr.io"
+pod = objects["Deployment"]["spec"]["template"]["spec"]
+manager = pod["containers"][0]
+assert manager["image"] == "example.org/tundra:test"
+env = {item["name"]: item["value"] for item in manager["env"]}
+assert env["ARCTICWOLF_IMAGE"] == "example.org/arcticwolf:test"
+for kind in ("Role", "ClusterRole"):
+    binding = objects[kind + "Binding"]
+    assert binding["roleRef"]["name"] == objects[kind]["metadata"]["name"]
+    assert binding["subjects"][0]["namespace"] == "tundra-check"
+    assert binding["subjects"][0]["name"] == pod["serviceAccountName"]
+PY
