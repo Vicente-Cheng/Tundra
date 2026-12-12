@@ -46,11 +46,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Resolve the mutable upstream tag once for the whole run.
-upstream=ghcr.io/polrstorage/arcticwolf
-digest=$(docker buildx imagetools inspect "$upstream:head" | awk '$1 == "Digest:" {print $2}')
-[[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-exporter="$upstream@$digest"
+exporter=$(ci/exporter-image.sh)
 echo "$exporter" | tee "$logs/image.txt"
 sudo -n k3s crictl pull "$exporter"
 controller="tundra-controller:$(git rev-parse HEAD)"
