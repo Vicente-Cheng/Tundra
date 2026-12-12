@@ -104,3 +104,35 @@ make generate manifests build test
 helm lint --strict charts/tundra
 helm template tundra charts/tundra --namespace tundra-system --include-crds
 ```
+
+### PR 驗證
+
+GitHub Actions 會在 PR、推送到 main 和手動執行時驗證 controller、生成檔案、Helm chart 和單節點 NFSv3。PR 另檢查每筆非 merge commit 的 `type(scope): subject`、正文與作者 DCO sign-off，正文達 100 字元時提示縮短。
+
+在 Linux amd64 可使用與 CI 相同的工具版本。
+
+```sh
+ci/install-tool.sh golangci-lint
+ci/install-tool.sh helm
+ci/install-tool.sh kubeconform
+make lint
+PATH="$PWD/bin:$PATH" ci/check-chart.sh
+```
+
+### Linux NFS 端到端測試
+
+使用全新的 Ubuntu 24.04 amd64 測試 VM。測試帳號需要 Docker、Go、make、Git、無密碼 sudo 與上面的 Helm 安裝。VM 需支援 loop device、ext4 及核心 NFSv3 client。下列指令會安裝 k3s 和系統套件，並掛載測試磁碟。測試結束後請銷毀 VM。
+
+```sh
+ci/setup-k3s.sh
+PATH="$PWD/bin:$PATH" KUBECONFIG="$PWD/bin/kubeconfig" make test-e2e
+```
+
+每次執行會取得 `ghcr.io/polrstorage/arcticwolf:head` 的 digest 並記錄在 `bin/e2e-logs/image.txt`。整輪測試使用這個 digest 和當前 checkout 建置的 controller。失敗時可在 GitHub Actions 下載 `e2e-nfs` artifact，查看 NFSExport 狀態、事件及 Pod logs。
+
+| 案例 | 驗收條件 |
+|---|---|
+| E01–E04 | 先由 Pod 寫入 PVC，再從 Linux client 掛載、比對 checksum，並驗證唯讀 export 拒絕寫入。 |
+| E05–E08 | 更新讀寫設定，檢查 root 和 all squash 的 UID 映射，以及兩個 PVC 的資料隔離。 |
+| E09–E10 | 重建 exporter 與 manager 後，以同一個開啟的 file descriptor 做 direct I/O。 |
+| E11–E13 | 刪除 export 後回收子資源，確認來源 PVC 的 UID 與內容，並驗證卸載 Helm 後仍保留 CRD、另一份 export 和原始資料。 |
