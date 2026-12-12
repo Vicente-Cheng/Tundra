@@ -33,3 +33,7 @@ test: $(ENVTEST)
 lint:
 	go vet ./...
 	./bin/golangci-lint run ./...
+
+.PHONY: test-e2e
+test-e2e:
+	./ci/e2e.sh
