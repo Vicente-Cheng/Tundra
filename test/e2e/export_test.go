@@ -223,10 +223,7 @@ var _ = Describe("Existing PVC", Label("k3s"), Ordered, func() {
 	})
 	It("E11 collects the exporter's resources after export deletion", func() {
 		command("", "sudo", "-n", "umount", path)
-		kubectl("delete", "nfsexport/reports")
-		Eventually(func() string {
-			return kubectl("get", "deploy,svc,cm,secret,pod", "-l", "storage.polr.io/export-uid="+string(reports.UID), "-o", "name")
-		}, 2*time.Minute, 2*time.Second).Should(BeEmpty())
+		deleteExport(reports)
 	})
 	It("E12 reads the original PVC from a fresh Pod after cleanup", func() {
 		Expect(kubectl("get", "pvc/reports", "-o", "jsonpath={.metadata.uid}")).To(Equal(claimUID))
@@ -239,3 +236,11 @@ var _ = Describe("Existing PVC", Label("k3s"), Ordered, func() {
 		Expect(directChecksum("reports", false)).To(Equal(sum))
 	})
 })
+
+func deleteExport(export api.NFSExport) {
+	GinkgoHelper()
+	kubectl("delete", "nfsexport/"+export.Name)
+	Eventually(func() string {
+		return kubectl("get", "deploy,svc,cm,secret,pod", "-l", "storage.polr.io/export-uid="+string(export.UID), "-o", "name")
+	}, 2*time.Minute, 2*time.Second).Should(BeEmpty())
+}
