@@ -242,7 +242,7 @@ A maintainer chooses the version and pushes a **new Git tag** on a tested
 commit. Regular main pushes, schedules and manual runs publish development
 images only. A tag such as `v0.1.0-rc.1` creates a prerelease. Use a separate
 tag such as `v0.1.0` for the stable release. Use SemVer without build metadata.
-The example assumes `origin` is the release repository.
+To publish from the command line, use the release repository as `origin`.
 
 ```sh
 git fetch origin main
@@ -252,7 +252,12 @@ git tag -a "$TAG" origin/main -m "Tundra $TAG"
 git push origin "refs/tags/$TAG"
 ```
 
-For this example, [CI](.github/workflows/ci.yml) performs these steps.
+You can also use **Draft a new release** on GitHub. Create a **new tag**
+on the tested commit, select **Set as a pre-release** for a release candidate
+such as `v0.1.0-rc2`, and publish. The tag creation triggers CI. Editing an
+existing release does not trigger another run.
+
+For the command-line example, [CI](.github/workflows/ci.yml) performs these steps.
 
 1. Run the controller, lint, Helm and single-node NFS checks. The release
    uses the ArcticWolf digest resolved from `head` for this run.
@@ -266,6 +271,12 @@ For this example, [CI](.github/workflows/ci.yml) performs these steps.
    both image references, `tundra-0.1.0-rc.1.tgz` and `SHA256SUMS`.
    Stable tags follow the same process without the prerelease flag.
 
+If GitHub already has a published release for the tag, CI preserves its
+title, notes and prerelease setting. It adds the install instructions and
+image references once, checks existing assets byte for byte and uploads
+only missing files. A conflicting file stops the job before any uploads.
+If the release is still a draft, publish it and rerun the failed job.
+
 Only the package job needs `packages: write`. The GitHub Release job has
 `contents: write` and runs after the package job succeeds. Both use the
 built-in `GITHUB_TOKEN`. After the first release, check the chart and image
@@ -275,7 +286,7 @@ If a step fails, inspect the run and rerun failed jobs while the artifacts
 are available. A retry verifies existing versions and refuses to replace
 different content. If the source or image digests must change, publish a new
 version. Pull requests test the OCI round trip in a temporary registry and
-capture the release command locally without creating a GitHub Release.
+simulate GitHub release creation and retries with a local GitHub CLI stub.
 
 ### Pull request checks
 
