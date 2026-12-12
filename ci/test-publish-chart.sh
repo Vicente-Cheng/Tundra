@@ -24,23 +24,7 @@ env = {item["name"]: item["value"] for item in manager["env"]}
 assert env["ARCTICWOLF_IMAGE"] == os.environ["TUNDRA_EXPORTER_IMAGE"]
 PY
 
-gh() {
-  case "$1 $2" in
-    "api --paginate") echo '[]' ;;
-    "release create") printf '%s\n' "$@" > release-args ;;
-    *) return 1 ;;
-  esac
-}
-export -f gh
-ci/create-release.sh
-grep -Fx "v$version" "$out/release-args"
-grep -Fx "tundra-$version.tgz" "$out/release-args"
-grep -Fx -- '--verify-tag' "$out/release-args"
-if [[ "$version" == *-* ]]; then
-  grep -Fx -- '--prerelease' "$out/release-args"
-elif grep -Fxq -- '--prerelease' "$out/release-args"; then
-  exit 1
-fi
+ci/test-create-release.sh
 
 # Retry the same publication, then attempt to replace it with a different revision.
 original=$(sha256sum "$file")
