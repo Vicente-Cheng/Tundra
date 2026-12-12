@@ -107,6 +107,22 @@ var _ = Describe("Multi-node RWO export", Label("kind"), Ordered, func() {
 			Expect(current.Status.Endpoint).To(Equal(export.Status.Endpoint))
 		})
 	})
+
+	It("E19 releases each export and preserves the original claim over three cycles", func() {
+		command("", "sudo", "-n", "umount", remote)
+		command("", "sudo", "-n", "umount", local)
+		deleteExport(export)
+		for range 3 {
+			next := createExport("shared")
+			Expect(next.UID).NotTo(Equal(export.UID))
+			Expect(next.Status.SourcePVCUID).To(Equal(claimUID))
+			Expect(exporterNode(next)).To(Equal(sourceNode))
+			deleteExport(next)
+			export = next
+		}
+		Expect(kubectl("get", "pvc/shared", "-o", "jsonpath={.metadata.uid}")).To(Equal(claimUID))
+		Expect(directChecksum("shared", false)).To(Equal(sum))
+	})
 })
 
 func writeThroughRestart(f *os.File, restart func()) string {
