@@ -23,3 +23,21 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 ci/check-commits.py "$BASE" "$HEAD_SHA"
+
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - run: ci/install-tool.sh golangci-lint
+      - run: make lint
+      - name: Check generated files and module metadata
+        run: |
+          go mod tidy
+          make generate manifests
+          git diff --exit-code
+          test -z "$(git ls-files --others --exclude-standard)"
