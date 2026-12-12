@@ -56,13 +56,20 @@ trap cleanup EXIT
 
 exporter=$(ci/exporter-image.sh)
 echo "$exporter" | tee "$logs/image.txt"
-controller="tundra-controller:$(git rev-parse HEAD)"
-docker build -t "$controller" .
+revision=$(git rev-parse HEAD)
+controller="tundra-controller:$revision"
+docker build --provenance=false \
+  --build-arg SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)" \
+  --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY:-Vicente-Cheng/Tundra}" \
+  --label "org.opencontainers.image.revision=$revision" \
+  --label org.opencontainers.image.licenses=Apache-2.0 \
+  -t "$controller" .
 if [[ "$cluster" == kind ]]; then
   kind load docker-image --name tundra "$controller"
 else
   sudo -n k3s crictl pull "$exporter"
-  docker save "$controller" | sudo -n k3s ctr images import -
+  docker save -o bin/controller.tar "$controller"
+  sudo -n k3s ctr images import bin/controller.tar
 fi
 helm package charts/tundra -d bin
 version=$(helm show chart charts/tundra | awk '/^version:/ {print $2}')
