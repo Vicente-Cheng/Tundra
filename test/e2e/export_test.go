@@ -192,4 +192,34 @@ var _ = Describe("Existing PVC", Ordered, func() {
 		Expect(checksum(path)).To(Equal(sum))
 		command("", "sudo", "-n", "umount", otherPath)
 	})
+
+	It("E09 reuses the original file handle after exporter replacement", func() {
+		checkAfterRestart(path, sum, func() {
+			restartPod("tundra-e2e", "storage.polr.io/export-uid="+string(reports.UID))
+			current := readyExport("reports")
+			Expect(current.Status.Endpoint.Server).To(Equal(reports.Status.Endpoint.Server))
+		})
+	})
+	It("E10 keeps the mount usable through manager replacement", func() {
+		checkAfterRestart(path, sum, func() {
+			restartPod("tundra-system", "app.kubernetes.io/instance=tundra")
+		})
+	})
+	It("E11 collects the exporter's resources after export deletion", func() {
+		command("", "sudo", "-n", "umount", path)
+		kubectl("delete", "nfsexport/reports")
+		Eventually(func() string {
+			return kubectl("get", "deploy,svc,cm,secret,pod", "-l", "storage.polr.io/export-uid="+string(reports.UID), "-o", "name")
+		}, 2*time.Minute, 2*time.Second).Should(BeEmpty())
+	})
+	It("E12 reads the original PVC from a fresh Pod after cleanup", func() {
+		Expect(kubectl("get", "pvc/reports", "-o", "jsonpath={.metadata.uid}")).To(Equal(claimUID))
+		Expect(directChecksum("reports", false)).To(Equal(sum))
+	})
+	It("E13 retains the CRD, the other export and the data on uninstall", func() {
+		command("", "helm", "uninstall", "tundra", "-n", "tundra-system", "--wait")
+		kubectl("get", "crd/nfsexports.storage.polr.io")
+		kubectl("get", "nfsexport/other")
+		Expect(directChecksum("reports", false)).To(Equal(sum))
+	})
 })
