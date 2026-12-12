@@ -172,3 +172,46 @@ make generate manifests build test
 helm lint --strict charts/tundra
 helm template tundra charts/tundra --namespace tundra-system --include-crds
 ```
+
+### Pull request checks
+
+GitHub Actions checks the controller, generated files, Helm chart, and
+single-node NFSv3 behavior on pull requests, pushes to `main`, and manual
+runs. For each non-merge commit in a pull request, CI also checks the
+`type(scope): subject` format, a short body, and the author's DCO sign-off.
+It warns if the body reaches 100 characters.
+
+On Linux amd64, run these commands to use the same tool versions as CI.
+
+```sh
+ci/install-tool.sh golangci-lint
+ci/install-tool.sh helm
+ci/install-tool.sh kubeconform
+make lint
+PATH="$PWD/bin:$PATH" ci/check-chart.sh
+```
+
+### End-to-end NFS tests on Linux
+
+Use a fresh, disposable Ubuntu 24.04 amd64 VM with loop devices, ext4, and
+kernel NFSv3 client support. Run as a regular user with passwordless sudo.
+Install Docker, Go, Make, Git, and the Helm version used in CI. The setup
+script installs k3s and system packages and mounts a test disk. Discard
+the VM after testing.
+
+```sh
+ci/setup-k3s.sh
+PATH="$PWD/bin:$PATH" KUBECONFIG="$PWD/bin/kubeconfig" make test-e2e
+```
+
+Each run resolves `ghcr.io/polrstorage/arcticwolf:head` once and records the
+digest in `bin/e2e-logs/image.txt`. All tests use that digest and a controller
+built from the current checkout. If a run fails, download the `e2e-nfs`
+artifact from GitHub Actions for NFSExport status, events, and Pod logs.
+
+| Tests | What they verify |
+| --- | --- |
+| E01–E04 | A Pod seeds the PVC. A Linux client mounts the share, verifies the checksum, and confirms that the read-only export rejects writes. |
+| E05–E08 | Access updates take effect, root and all squash map UIDs correctly, and two PVCs keep their data separate. |
+| E09–E10 | Direct I/O through the same open file descriptor succeeds after exporter and controller restarts. |
+| E11–E13 | Deleting an export removes its child resources and preserves the PVC UID and data. Uninstalling the chart preserves the CRD, the other export, and the source data. |
