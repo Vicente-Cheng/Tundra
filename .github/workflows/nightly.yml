@@ -1,0 +1,95 @@
+name: Nightly NFS
+
+on:
+  schedule:
+    - cron: '0 20 * * *' # 04:00 Asia/Taipei
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/nightly.yml
+      - ci/setup-*.sh
+      - ci/kind-image
+      - ci/*matrix*.py
+      - ci/install-tool.sh
+      - ci/exporter-image.sh
+      - ci/e2e.sh
+      - test/e2e/**
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      exporter: ${{ steps.inputs.outputs.exporter }}
+      matrix: ${{ steps.inputs.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Test release selection
+        run: python3 -B -m unittest discover -s ci -p test_kubernetes_matrix.py
+      - id: inputs
+        run: |
+          matrix=$(python3 ci/kubernetes_matrix.py)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          jq -r '.include[] | "- \(.cluster) \(.version)"' <<< "$matrix" >> "$GITHUB_STEP_SUMMARY"
+          image=$(ci/exporter-image.sh)
+          echo "exporter=$image" >> "$GITHUB_OUTPUT"
+          echo "ArcticWolf image: \`$image\`" >> "$GITHUB_STEP_SUMMARY"
+
+  nfs:
+    needs: resolve
+    name: ${{ matrix.cluster }} ${{ matrix.version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
+    env:
+      TUNDRA_EXPORTER_IMAGE: ${{ needs.resolve.outputs.exporter }}
+      TUNDRA_CLUSTER: ${{ matrix.cluster }}
+      KUBECONFIG: ${{ github.workspace }}/bin/kubeconfig
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - name: Install test tools
+        run: |
+          ci/install-tool.sh helm
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+      - name: Run controller tests with envtest
+        if: matrix.cluster == 'k3s'
+        env:
+          ENVTEST_K8S_VERSION: ${{ matrix.envtest }}
+        run: make test
+      - name: Start a single-node cluster
+        if: matrix.cluster == 'k3s'
+        env:
+          K3S_VERSION: ${{ matrix.version }}
+        run: ci/setup-k3s.sh
+      - name: Start a cluster with two workers
+        if: matrix.cluster == 'kind'
+        run: |
+          ci/install-tool.sh kind
+          ci/setup-kind.sh
+      - name: Verify the server version and run NFS tests
+        env:
+          EXPECTED_VERSION: ${{ matrix.version }}
+        run: |
+          kubectl get nodes -o wide
+          test "$(kubectl get --raw /version | jq -r .gitVersion)" = "$EXPECTED_VERSION"
+          make test-e2e
+      - name: Save image and cluster diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nfs-${{ matrix.cluster }}-${{ matrix.version }}
+          path: bin/e2e-logs/
+          if-no-files-found: warn
+          retention-days: 7
