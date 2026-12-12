@@ -24,7 +24,13 @@ env = {item["name"]: item["value"] for item in manager["env"]}
 assert env["ARCTICWOLF_IMAGE"] == os.environ["TUNDRA_EXPORTER_IMAGE"]
 PY
 
-gh() { printf '%s\n' "$@" > release-args; }
+gh() {
+  case "$1 $2" in
+    "api --paginate") echo '[]' ;;
+    "release create") printf '%s\n' "$@" > release-args ;;
+    *) return 1 ;;
+  esac
+}
 export -f gh
 ci/create-release.sh
 grep -Fx "v$version" "$out/release-args"
