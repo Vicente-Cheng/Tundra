@@ -135,3 +135,24 @@ jobs:
             export MAIN_SHA
           fi
           ci/publish-controller.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/tundra-controller"
+
+  test-publication:
+    needs: e2e-nfs
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      registry:
+        image: registry:3@sha256:66d78699d82f4e3d727920a71d4eea2fca96629a9179a92e3e5374c93283fdf5
+        ports:
+          - 127.0.0.1:5000:5000
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: controller-image
+          path: bin
+      - name: Verify main and release tags in the local registry
+        run: ci/test-publish-controller.sh
