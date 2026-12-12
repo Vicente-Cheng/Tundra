@@ -20,11 +20,13 @@ MAIN_SHA=0000000000000000000000000000000000000000 ci/publish-controller.sh "$reg
 check_tags stale "sha-$GITHUB_SHA"
 
 for version in v1.2.3 v1.2.4-rc.1; do
-  GITHUB_REF="refs/tags/$version" ci/publish-controller.sh "$registry/release"
+  GITHUB_REF="refs/tags/$version"
+  ci/publish-controller.sh "$registry/release"
+  ci/test-publish-chart.sh
 done
 check_tags release "v1.2.3 v1.2.4-rc.1"
 
-for ref in refs/pull/3/merge refs/heads/topic refs/tags/v1.2.invalid; do
+for ref in refs/pull/3/merge refs/heads/topic refs/tags/v1.2.invalid refs/tags/v01.2.3 refs/tags/v1.2.3-01; do
   if GITHUB_REF="$ref" ci/publish-controller.sh "$registry/rejected"; then
     echo "Unexpectedly accepted $ref" >&2
     exit 1
