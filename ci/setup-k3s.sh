@@ -18,7 +18,7 @@ sudo mount -o loop "$volume" /var/lib/rancher/k3s/storage
 installer=$(mktemp)
 curl -fsSL --retry 3 https://raw.githubusercontent.com/k3s-io/k3s/86c2c10c51e4340bb8252fff312d74dcafaf39d5/install.sh -o "$installer"
 echo "9ca7930c31179d83bc13de20078fd8ad3e1ee00875b31f39a7e524ca4ef7d9de  $installer" | sha256sum -c -
-INSTALL_K3S_VERSION=v1.33.13+k3s1 sh "$installer" server --disable traefik --disable servicelb
+INSTALL_K3S_VERSION="${K3S_VERSION:-v1.37.3+k3s1}" sh "$installer" server --disable traefik --disable servicelb
 mkdir -p bin
 umask 077
 sudo cat /etc/rancher/k3s/k3s.yaml > bin/kubeconfig

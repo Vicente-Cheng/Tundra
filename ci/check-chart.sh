@@ -9,7 +9,7 @@ helm template smoke "$archive" -n tundra-check --include-crds \
   --set-string controller.image=example.org/tundra:test \
   --set-string exporter.image=example.org/arcticwolf:test > bin/rendered.yaml
 # envtest installs the CRD into an API server and exercises its schema.
-kubeconform -strict -summary -kubernetes-version 1.33.0 \
+kubeconform -strict -summary -kubernetes-version 1.37.0 \
   -skip CustomResourceDefinition bin/rendered.yaml
 python3 - <<'PY'
 import yaml
