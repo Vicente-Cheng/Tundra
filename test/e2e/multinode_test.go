@@ -1,0 +1,78 @@
+//go:build linux && e2e
+
+package e2e
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"os"
+	"path/filepath"
+
+	api "github.com/Vicente-Cheng/Tundra/api/v1alpha1"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+// Enter only the worker's network namespace. The kernel creates an NFS client
+// there, while the mount stays visible to the runner for I/O and cleanup.
+func mountWorker(export api.NFSExport, worker string) string {
+	GinkgoHelper()
+	pid := command("", "docker", "inspect", "--format={{.State.Pid}}", worker)
+	Expect(pid).To(MatchRegexp("^[1-9][0-9]*$"))
+	return mountFrom(export, worker, "nsenter", "--target", pid, "--net", "--")
+}
+
+func exporterNode(export api.NFSExport) string {
+	return kubectl("get", "pods", "-l", "storage.polr.io/export-uid="+string(export.UID),
+		"-o", "jsonpath={.items[*].spec.nodeName}")
+}
+
+var _ = Describe("Multi-node RWO export", Label("kind"), Ordered, func() {
+	var export api.NFSExport
+	var local, remote, sum, sourceNode, claimUID string
+
+	It("E14 schedules the exporter on the original PVC consumer's node", func() {
+		sum, sourceNode = inspectClaim("shared", true)
+		Expect(sourceNode).To(BeElementOf("tundra-worker", "tundra-worker2"))
+		claimUID = kubectl("get", "pvc/shared", "-o", "jsonpath={.metadata.uid}")
+		createExport("shared")
+		kubectl("patch", "nfsexport/shared", "--type=merge", "-p", `{"spec":{"readOnly":false}}`)
+		export = readyExport("shared")
+		Expect(export.Status.SourcePVCUID).To(Equal(claimUID))
+		Expect(exporterNode(export)).To(Equal(sourceNode))
+	})
+
+	It("E15 mounts the same Service from two worker networks", func() {
+		peer := "tundra-worker2"
+		if sourceNode == peer {
+			peer = "tundra-worker"
+		}
+		local = mountWorker(export, sourceNode)
+		remote = mountWorker(export, peer)
+		Expect(checksum(local)).To(Equal(sum))
+		Expect(checksum(remote)).To(Equal(sum))
+	})
+
+	It("E16 verifies concurrent 16 MiB writes from the opposite client", func() {
+		// ArcticWolf uses nolock. Each client owns a separate file.
+		first, second := make([]byte, 16<<20), make([]byte, 16<<20)
+		_, err := rand.Read(first)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = rand.Read(second)
+		Expect(err).NotTo(HaveOccurred())
+		done := make(chan error, 2)
+		go func() { done <- os.WriteFile(filepath.Join(local, "first"), first, 0644) }()
+		go func() { done <- os.WriteFile(filepath.Join(remote, "second"), second, 0644) }()
+		err1, err2 := <-done, <-done
+		Expect(err1).NotTo(HaveOccurred())
+		Expect(err2).NotTo(HaveOccurred())
+		for file, want := range map[string][]byte{
+			filepath.Join(remote, "first"): first,
+			filepath.Join(local, "second"): second,
+		} {
+			got, err := os.ReadFile(file)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(sha256.Sum256(got)).To(Equal(sha256.Sum256(want)), file)
+		}
+	})
+})
