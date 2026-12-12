@@ -14,10 +14,29 @@ pull. Install one controller release per cluster. It watches all namespaces.
 
 ### Prepare the images
 
-Set `CONTROLLER_IMAGE` and `ARCTICWOLF_IMAGE` to the full image references.
+For a Linux amd64 development cluster, use the published controller and
+ArcticWolf images. After the first successful publication, resolve both
+`head` tags to digests before installing. This makes Helm roll out a new
+controller when the image changes, even with `IfNotPresent`.
+
+```sh
+CONTROLLER_REPO=ghcr.io/vicente-cheng/tundra-controller
+DIGEST=$(docker buildx imagetools inspect "$CONTROLLER_REPO:head" | awk '$1 == "Digest:" {print $2}')
+CONTROLLER_IMAGE="$CONTROLLER_REPO@${DIGEST:?Unable to resolve the controller image}"
+ARCTICWOLF_IMAGE=$(ci/exporter-image.sh)
+```
+
+The first GHCR publication may be private. For anonymous pulls, a maintainer
+must make the controller package public in GitHub Packages. For private
+access, log in to GHCR before resolving digests and configure pull secrets
+on the cluster. You can also copy the full controller reference from the
+[CI run summary](https://github.com/Vicente-Cheng/Tundra/actions/workflows/ci.yml).
+
 If your test nodes already have the chart's default images
 (`tundra-controller:v0.1.0` and `arcticwolf:a3d078d`), omit both
 `--set-string` flags during installation.
+
+#### Build the images locally (optional)
 
 To build both images, replace `IMAGE_REPO` with your registry path. Build the
 controller with the Dockerfile in this repository and ArcticWolf with its
@@ -172,6 +191,23 @@ make generate manifests build test
 helm lint --strict charts/tundra
 helm template tundra charts/tundra --namespace tundra-system --include-crds
 ```
+
+### Controller image publication
+
+CI builds a Linux amd64 controller and imports the image archive into k3s.
+After E01–E13 pass, a separate job loads that archive, checks the revision
+label, pushes the image to `ghcr.io/<owner>/tundra-controller`, and pulls it
+back by digest to verify its image ID. Only the publish job has
+`packages: write`. The workflow uses the repository's `GITHUB_TOKEN`.
+
+| Event | Controller image tags |
+| --- | --- |
+| Push to `main`, manual CI on `main`, or daily CI at 03:17 Taipei time | `sha-<full commit SHA>` and `head` if the revision is still current |
+| Push a version tag such as `v1.2.3` or `v1.2.3-rc.1` | The matching version tag only |
+| Pull request | Test publication against a temporary registry on the runner. No GHCR push. |
+
+Use the digest in the job summary to pin a deployment. Version tags publish
+the controller only. The chart and ArcticWolf have independent release cycles.
 
 ### Pull request checks
 
