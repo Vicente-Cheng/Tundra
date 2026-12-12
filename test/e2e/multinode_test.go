@@ -5,8 +5,11 @@ package e2e
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	api "github.com/Vicente-Cheng/Tundra/api/v1alpha1"
 	. "github.com/onsi/ginkgo/v2"
@@ -75,4 +78,55 @@ var _ = Describe("Multi-node RWO export", Label("kind"), Ordered, func() {
 			Expect(sha256.Sum256(got)).To(Equal(sha256.Sum256(want)), file)
 		}
 	})
+	It("E17 keeps writing through exporter replacement on the remote mount", func() {
+		// Synchronous writes can block during replacement. Resume through the
+		// same descriptor and check every acknowledged record from the peer.
+		f, err := os.OpenFile(filepath.Join(remote, "journal"), os.O_CREATE|os.O_EXCL|os.O_WRONLY|os.O_SYNC, 0644)
+		Expect(err).NotTo(HaveOccurred())
+		journal := writeThroughRestart(f, func() {
+			restartPod("tundra-e2e", "storage.polr.io/export-uid="+string(export.UID))
+			Expect(exporterNode(readyExport("shared"))).To(Equal(sourceNode))
+		})
+		data, err := os.ReadFile(filepath.Join(local, "journal"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(data)).To(Equal(journal))
+	})
 })
+
+func writeThroughRestart(f *os.File, restart func()) string {
+	GinkgoHelper()
+	defer func() { Expect(f.Close()).To(Succeed()) }()
+	_, err := f.WriteString("before\n")
+	Expect(err).NotTo(HaveOccurred())
+
+	stop := make(chan struct{})
+	finished := make(chan struct{})
+	var journal strings.Builder
+	var writeErr error
+	go func() {
+		defer close(finished)
+		for i := 0; ; i++ {
+			entry := fmt.Sprintf("record %d\n", i)
+			if _, writeErr = f.WriteString(entry); writeErr != nil {
+				return
+			}
+			journal.WriteString(entry)
+			select {
+			case <-stop:
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}()
+	func() {
+		defer func() {
+			close(stop)
+			<-finished
+		}()
+		restart()
+	}()
+	Expect(writeErr).NotTo(HaveOccurred())
+	_, err = f.WriteString("recovered\n")
+	Expect(err).NotTo(HaveOccurred())
+	return "before\n" + journal.String() + "recovered\n"
+}
