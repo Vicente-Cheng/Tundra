@@ -66,7 +66,8 @@ else
 fi
 helm package charts/tundra -d bin
 version=$(helm show chart charts/tundra | awk '/^version:/ {print $2}')
-helm install tundra "bin/tundra-$version.tgz" -n tundra-system --create-namespace \
+export TUNDRA_CHART="$PWD/bin/tundra-$version.tgz"
+helm install tundra "$TUNDRA_CHART" -n tundra-system --create-namespace \
   --set-string controller.image="$controller" --set-string exporter.image="$exporter" \
   --atomic --wait --timeout 3m
 release_created=true

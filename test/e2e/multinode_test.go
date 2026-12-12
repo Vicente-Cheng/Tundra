@@ -91,6 +91,22 @@ var _ = Describe("Multi-node RWO export", Label("kind"), Ordered, func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(string(data)).To(Equal(journal))
 	})
+
+	It("E18 keeps the export and its open handle through a Helm upgrade", func() {
+		checkAfterRestart(remote, sum, func() {
+			// Change the pull policy to force a rollout of the preloaded manager.
+			command("", "helm", "upgrade", "tundra", os.Getenv("TUNDRA_CHART"),
+				"-n", "tundra-system", "--reuse-values", "--set-string", "controller.imagePullPolicy=Never",
+				"--wait", "--timeout=150s")
+			command("", "kubectl", "-n", "tundra-system", "rollout", "status", "deployment/tundra", "--timeout=120s")
+			// Require the new leader to reconcile a fresh generation.
+			kubectl("patch", "nfsexport/shared", "--type=merge", "-p", `{"spec":{"readOnly":true}}`)
+			current := readyExport("shared")
+			Expect(current.UID).To(Equal(export.UID))
+			Expect(current.Status.HandleKeyDigest).To(Equal(export.Status.HandleKeyDigest))
+			Expect(current.Status.Endpoint).To(Equal(export.Status.Endpoint))
+		})
+	})
 })
 
 func writeThroughRestart(f *os.File, restart func()) string {
