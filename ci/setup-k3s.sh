@@ -5,15 +5,7 @@ if command -v k3s >/dev/null || [[ -e /etc/rancher/k3s/k3s.yaml ]]; then
   echo "This runner already has k3s installed" >&2
   exit 1
 fi
-sudo apt-get update -qq
-sudo apt-get install -y nfs-common
-sudo modprobe nfs
-# Give the local-path provisioner a filesystem that supports kernel file handles.
-volume=$(mktemp)
-truncate -s 1G "$volume"
-mkfs.ext4 -q "$volume"
-sudo mkdir -p /var/lib/rancher/k3s/storage
-sudo mount -o loop "$volume" /var/lib/rancher/k3s/storage
+ci/setup-nfs.sh /var/lib/rancher/k3s/storage
 
 installer=$(mktemp)
 curl -fsSL --retry 3 https://raw.githubusercontent.com/k3s-io/k3s/86c2c10c51e4340bb8252fff312d74dcafaf39d5/install.sh -o "$installer"
