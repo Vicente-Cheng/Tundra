@@ -19,6 +19,7 @@ manifests: $(CONTROLLER_GEN)
 	$(CONTROLLER_GEN) rbac:roleName=manager-role paths=./internal/controller output:rbac:artifacts:config=charts/tundra/files
 
 ENVTEST ?= $(CURDIR)/bin/setup-envtest
+ENVTEST_K8S_VERSION ?= 1.37.0
 ENVTEST_VERSION := v0.0.0-20261123162629-4fe44a3d3877
 
 $(ENVTEST):
@@ -27,7 +28,8 @@ $(ENVTEST):
 
 .PHONY: test
 test: $(ENVTEST)
-	KUBEBUILDER_ASSETS="$$($(ENVTEST) use 1.33.0 --bin-dir $(CURDIR)/bin -p path)" go test ./...
+	assets="$$($(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(CURDIR)/bin -p path)" && \
+	KUBEBUILDER_ASSETS="$$assets" go test -count=1 ./...
 
 .PHONY: lint
 lint:
