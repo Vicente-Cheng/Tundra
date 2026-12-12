@@ -1,6 +1,7 @@
 package controller
 
 import (
+	api "github.com/Vicente-Cheng/Tundra/api/v1alpha1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	app "k8s.io/api/apps/v1"
@@ -10,7 +11,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
-	api "github.com/Vicente-Cheng/Tundra/api/v1alpha1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -72,8 +72,11 @@ var _ = Describe("PVC export lifecycle", func() {
 		Expect(k8sClient.Get(ctx, key, &config)).To(Succeed())
 		Expect(config.Data["config.toml"]).To(ContainSubstring(`squash = "all"`))
 
-		By("rejecting an in-place change of source")
+		By("rejecting in-place changes to the source or export path")
 		changed := e.DeepCopy()
+		changed.Spec.ExportPath = "/changed"
+		Expect(k8sClient.Update(ctx, changed)).NotTo(Succeed())
+		changed = e.DeepCopy()
 		changed.Spec.Source.PersistentVolumeClaim.ClaimName = "another-claim"
 		Expect(k8sClient.Update(ctx, changed)).NotTo(Succeed())
 		var secret core.Secret
@@ -92,5 +95,29 @@ var _ = Describe("PVC export lifecycle", func() {
 		Expect(k8sClient.Status().Update(ctx, e)).To(Succeed())
 		Expect(reconcile()).To(Equal("SourceReplaced"))
 
+	})
+
+	It("rejects a raw block claim before starting an exporter", func() {
+		claim := &core.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "raw"},
+			Spec: core.PersistentVolumeClaimSpec{
+				VolumeMode:  ptr.To(core.PersistentVolumeBlock),
+				AccessModes: []core.PersistentVolumeAccessMode{core.ReadWriteOnce},
+				Resources:   core.VolumeResourceRequirements{Requests: core.ResourceList{core.ResourceStorage: resource.MustParse("1Gi")}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, claim)).To(Succeed())
+		export := &api.NFSExport{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "raw"},
+			Spec:       api.NFSExportSpec{Source: api.ExportSource{PersistentVolumeClaim: api.PVCReference{ClaimName: claim.Name}}, ExportPath: "/raw"},
+		}
+		Expect(k8sClient.Create(ctx, export)).To(Succeed())
+		r := NFSExportReconciler{Client: k8sClient, Reader: k8sClient, Scheme: k8sClient.Scheme(), Image: "arcticwolf:test"}
+		key := client.ObjectKeyFromObject(export)
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, key, export)).To(Succeed())
+		Expect(meta.FindStatusCondition(export.Status.Conditions, "Ready").Reason).To(Equal("UnsupportedVolumeMode"))
+		Expect(export.Status.Endpoint).To(BeNil())
 	})
 })
