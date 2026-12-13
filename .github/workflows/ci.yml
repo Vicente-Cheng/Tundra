@@ -179,6 +179,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ci/create-release.sh
 
+  verify-release:
+    needs: [github-release, e2e-nfs]
+    uses: ./.github/workflows/verify-release.yml
+    with:
+      tag: ${{ github.ref_name }}
+      exporter: ${{ needs.e2e-nfs.outputs.exporter }}
+
   test-publication:
     needs: e2e-nfs
     if: github.event_name == 'pull_request'
