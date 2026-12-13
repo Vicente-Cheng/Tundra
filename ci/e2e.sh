@@ -11,6 +11,10 @@ case "$cluster" in
   k3s|kind) ;;
   *) echo "Expected TUNDRA_CLUSTER=k3s or kind" >&2; exit 2 ;;
 esac
+if [[ -n "${TUNDRA_RELEASE_CHART:-}" && ( "$cluster" != k3s || ! -f "$TUNDRA_RELEASE_CHART" ) ]]; then
+  echo "Release tests require k3s and a local chart archive" >&2
+  exit 2
+fi
 sudo -n true
 mkdir -p bin
 export TUNDRA_MOUNT_ROOT
@@ -54,28 +58,33 @@ cleanup() {
 }
 trap cleanup EXIT
 
-exporter=$(ci/exporter-image.sh)
-echo "$exporter" | tee "$logs/image.txt"
-revision=$(git rev-parse HEAD)
-controller="tundra-controller:$revision"
-docker build --provenance=false \
-  --build-arg SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)" \
-  --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY:-Vicente-Cheng/Tundra}" \
-  --label "org.opencontainers.image.revision=$revision" \
-  --label org.opencontainers.image.licenses=Apache-2.0 \
-  -t "$controller" .
-if [[ "$cluster" == kind ]]; then
-  kind load docker-image --name tundra "$controller"
+overrides=()
+if [[ -n "${TUNDRA_RELEASE_CHART:-}" ]]; then
+  export TUNDRA_CHART="$TUNDRA_RELEASE_CHART"
 else
-  sudo -n k3s crictl pull "$exporter"
-  docker save -o bin/controller.tar "$controller"
-  sudo -n k3s ctr images import bin/controller.tar
+  exporter=$(ci/exporter-image.sh)
+  echo "$exporter" | tee "$logs/image.txt"
+  revision=$(git rev-parse HEAD)
+  controller="tundra-controller:$revision"
+  docker build --provenance=false \
+    --build-arg SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)" \
+    --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY:-Vicente-Cheng/Tundra}" \
+    --label "org.opencontainers.image.revision=$revision" \
+    --label org.opencontainers.image.licenses=Apache-2.0 \
+    -t "$controller" .
+  if [[ "$cluster" == kind ]]; then
+    kind load docker-image --name tundra "$controller"
+  else
+    sudo -n k3s crictl pull "$exporter"
+    docker save -o bin/controller.tar "$controller"
+    sudo -n k3s ctr images import bin/controller.tar
+  fi
+  helm package charts/tundra -d bin
+  version=$(helm show chart charts/tundra | awk '/^version:/ {print $2}')
+  export TUNDRA_CHART="$PWD/bin/tundra-$version.tgz"
+  overrides=(--set-string controller.image="$controller" --set-string exporter.image="$exporter")
 fi
-helm package charts/tundra -d bin
-version=$(helm show chart charts/tundra | awk '/^version:/ {print $2}')
-export TUNDRA_CHART="$PWD/bin/tundra-$version.tgz"
 helm install tundra "$TUNDRA_CHART" -n tundra-system --create-namespace \
-  --set-string controller.image="$controller" --set-string exporter.image="$exporter" \
-  --atomic --wait --timeout 3m
+  "${overrides[@]}" --atomic --wait --timeout 3m
 release_created=true
 go test -tags=e2e -count=1 -timeout=20m -v ./test/e2e -ginkgo.v -ginkgo.label-filter="$cluster" -ginkgo.fail-on-empty
