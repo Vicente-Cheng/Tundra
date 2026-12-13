@@ -288,6 +288,27 @@ different content. If the source or image digests must change, publish a new
 version. Pull requests test the OCI round trip in a temporary registry and
 simulate GitHub release creation and retries with a local GitHub CLI stub.
 
+### Verify a published release
+
+After the GitHub Release job succeeds, [Verify release](.github/workflows/verify-release.yml)
+runs on a fresh Ubuntu VM with read-only repository access. It downloads the
+public chart and checksum from GitHub, pulls the same version from GHCR
+without logging in, and compares the archives byte for byte. It checks the
+chart version, Git revision, controller tag digest and ArcticWolf digest.
+For a new release, the ArcticWolf digest must match the pre-publication run.
+
+The job installs the verified OCI archive on a fresh k3s cluster with the
+chart's default images and runs E01–E13. This catches missing permissions
+for public pulls and failures in the published package. A failed check
+leaves the release and packages in place.
+
+To repeat the check, open [Verify release](https://github.com/Vicente-Cheng/Tundra/actions/workflows/verify-release.yml),
+choose **Run workflow** on `main` and enter a published tag such as
+`v0.1.0-rc2`. This runs the current tests against that version without
+publishing anything. Pull requests that change the verification workflow,
+its script or the shared end-to-end runner test the most recent published
+release, including prereleases, when one is available.
+
 ### Pull request checks
 
 GitHub Actions checks the controller, generated files, Helm chart, and
