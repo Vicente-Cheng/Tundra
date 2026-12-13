@@ -1,0 +1,75 @@
+name: Verify release
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      exporter:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release tag (e.g. v0.1.0-rc2)
+        type: string
+        required: true
+  pull_request:
+    paths:
+      - .github/workflows/verify-release.yml
+      - ci/verify-release.sh
+      - ci/e2e.sh
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Select the most recent published release for PR tests
+        if: github.event_name == 'pull_request'
+        id: latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '[.[] | select(.draft == false)][0].tag_name // empty')
+          if [[ -z "$tag" ]]; then
+            echo "No published release to test yet." >> "$GITHUB_STEP_SUMMARY"
+          else
+            GITHUB_REF="refs/tags/$tag" ci/release-version.sh
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Compare the public release assets and OCI chart
+        id: chart
+        shell: bash
+        if: github.event_name != 'pull_request' || steps.latest.outputs.tag != ''
+        env:
+          TAG: ${{ inputs.tag || steps.latest.outputs.tag }}
+          TUNDRA_EXPORTER_IMAGE: ${{ inputs.exporter }}
+        run: |
+          ci/install-tool.sh helm
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+          PATH="$PWD/bin:$PATH" ci/verify-release.sh "$TAG" bin/verified-release.tgz | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        if: steps.chart.outcome == 'success'
+        with:
+          go-version-file: go.mod
+      - name: Install the verified archive on fresh k3s and run E01–E13
+        if: steps.chart.outcome == 'success'
+        run: |
+          ci/setup-k3s.sh
+          KUBECONFIG="$PWD/bin/kubeconfig" TUNDRA_RELEASE_CHART="$PWD/bin/verified-release.tgz" make test-e2e
+      - name: Save cluster diagnostics
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-e2e
+          path: bin/e2e-logs/
+          if-no-files-found: ignore
+          retention-days: 7
