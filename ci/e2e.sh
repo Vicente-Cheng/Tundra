@@ -97,8 +97,6 @@ run_suite() {
 }
 
 # Run CSI first because E13 uninstalls the Tundra release.
-if [[ "$cluster" == k3s ]]; then
-  ci/setup-nfs-csi.sh
-  run_suite csi-k3s
-fi
+ci/setup-nfs-csi.sh
+run_suite "csi-$cluster"
 run_suite "$cluster"

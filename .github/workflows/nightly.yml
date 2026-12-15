@@ -80,7 +80,7 @@ jobs:
         run: |
           ci/install-tool.sh kind
           ci/setup-kind.sh
-      - name: Verify the server version and run NFS tests
+      - name: Verify the server version and run CSI and direct NFS tests
         env:
           EXPECTED_VERSION: ${{ matrix.version }}
         run: |

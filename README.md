@@ -374,8 +374,8 @@ ci/setup-k3s.sh
 PATH="$PWD/bin:$PATH" KUBECONFIG="$PWD/bin/kubeconfig" make test-e2e
 ```
 
-On k3s, the runner installs the upstream NFS CSI chart 4.13.6 as a separate
-release using a verified archive and digest-pinned images. It runs the
+On k3s and kind, the runner installs the upstream NFS CSI chart 4.13.6
+as a separate release using a verified archive and digest-pinned images. It runs the
 [static CSI example](examples/nfs-csi/) before the direct mount tests
 because E13 uninstalls Tundra. The driver stays on the disposable VM.
 
@@ -417,14 +417,17 @@ rolling k3s matrix.
 | Cluster | Kubernetes | Coverage |
 | --- | --- | --- |
 | Single-node k3s | N, N-1, N-2 | Controller tests with the matching envtest minor version, E01–E13, E20–E26 and E31 |
-| kind with two workers | 1.37.0 | E14–E19 on separate worker networks |
+| kind with two workers | 1.37.0 | E14–E19 on separate worker networks and E27–E30 with CSI consumer Pods |
 
 Each k3s job installs a cluster directly on its own GitHub-hosted Ubuntu VM.
 The multi-node job runs two kind workers on a separate VM. Both workers
 share that VM's Linux kernel. Each worker has its own network namespace
 and ext4 storage directory. The runner uses `nsenter` to
 mount the Service through each worker's network. This exercises cross-node
-routing and PVC placement. It does not simulate independent host failures.
+routing and PVC placement. For CSI tests, kubelet mounts one RWX claim
+into Pods scheduled on different workers. These tests check separate
+node plugins and network paths. They do not simulate independent host
+failures.
 
 | Tests | What they verify |
 | --- | --- |
@@ -433,6 +436,8 @@ routing and PVC placement. It does not simulate independent host failures.
 | E17 | A client writes through one descriptor during exporter replacement. The other client checks the complete sequence after recovery. |
 | E18 | A Helm upgrade of the same chart changes the controller pull policy and rolls out the manager. A new export generation reconciles while the original file handle stays usable. |
 | E19 | Three more create/delete cycles clean up child resources and preserve the PVC UID and original data. |
+| E27–E28 | Two Pods on different workers share one static CSI claim, compare checksums and exchange a new file after exporter replacement. |
+| E29–E30 | A consumer moves to the other worker. After CSI node plugin replacement, a new Pod mounts the claim on the vacated worker and writes data visible to its peer. |
 
 To reproduce a job, use a fresh VM as described above. Copy the full image
 reference from the workflow summary or the job's `image.txt` artifact into
