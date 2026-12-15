@@ -19,7 +19,11 @@ on:
     paths:
       - .github/workflows/verify-release.yml
       - ci/verify-release.sh
+      - ci/setup-nfs-csi.sh
+      - test/e2e/csi_test.go
       - ci/e2e.sh
+      - ci/nfs-csi-values.yaml
+      - examples/nfs-csi/**
 
 permissions:
   contents: read
@@ -60,7 +64,7 @@ jobs:
         if: steps.chart.outcome == 'success'
         with:
           go-version-file: go.mod
-      - name: Install the verified archive on fresh k3s and run E01–E13
+      - name: Install the verified archive on fresh k3s and run CSI and direct NFS tests
         if: steps.chart.outcome == 'success'
         run: |
           ci/setup-k3s.sh

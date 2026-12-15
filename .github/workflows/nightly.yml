@@ -13,6 +13,8 @@ on:
       - ci/install-tool.sh
       - ci/exporter-image.sh
       - ci/e2e.sh
+      - ci/nfs-csi-values.yaml
+      - examples/nfs-csi/**
       - test/e2e/**
 
 permissions:
