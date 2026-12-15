@@ -32,6 +32,10 @@ cleanup() {
   status=$?
   set +e
   if (( status != 0 )); then
+    kubectl get csinodes -o yaml > "$logs/csinodes.yaml"
+    kubectl -n kube-system get pods -o wide > "$logs/system-pods.txt"
+    kubectl -n kube-system get events > "$logs/system-events.txt"
+    kubectl -n kube-system logs -l app=csi-nfs-node -c nfs --prefix --tail=200 > "$logs/csi-node.log"
     kubectl get nodes -o wide > "$logs/nodes.txt"
     kubectl get pv -o wide > "$logs/volumes.txt"
     kubectl -n tundra-e2e get pvc -o wide > "$logs/claims.txt"
@@ -88,4 +92,13 @@ fi
 helm install tundra "$TUNDRA_CHART" -n tundra-system --create-namespace \
   "${overrides[@]}" --atomic --wait --timeout 3m
 release_created=true
-go test -tags=e2e -count=1 -timeout=20m -v ./test/e2e -ginkgo.v -ginkgo.label-filter="$cluster" -ginkgo.fail-on-empty
+run_suite() {
+  go test -tags=e2e -count=1 -timeout=20m -v ./test/e2e -ginkgo.v -ginkgo.label-filter="$1" -ginkgo.fail-on-empty
+}
+
+# Run CSI first because E13 uninstalls the Tundra release.
+if [[ "$cluster" == k3s ]]; then
+  ci/setup-nfs-csi.sh
+  run_suite csi-k3s
+fi
+run_suite "$cluster"

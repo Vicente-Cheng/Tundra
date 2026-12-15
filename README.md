@@ -259,8 +259,8 @@ helm template tundra charts/tundra --namespace tundra-system --include-crds
 ### Controller image publication
 
 CI builds a Linux amd64 controller and imports the image archive into k3s.
-After E01–E13 pass, a separate job loads that archive, checks the revision
-label, pushes the image to `ghcr.io/<owner>/tundra-controller`, and pulls it
+After the CSI and direct NFS tests pass, a separate job loads that archive,
+checks the revision label, pushes the image to `ghcr.io/<owner>/tundra-controller`, and pulls it
 back by digest to verify its image ID. Only the publish job has
 `packages: write`. The workflow uses the repository's `GITHUB_TOKEN`.
 
@@ -332,8 +332,8 @@ chart version, Git revision, controller tag digest and ArcticWolf digest.
 For a new release, the ArcticWolf digest must match the pre-publication run.
 
 The job installs the verified OCI archive on a fresh k3s cluster with the
-chart's default images and runs E01–E13. This catches missing permissions
-for public pulls and failures in the published package. A failed check
+chart's default images and runs the CSI and direct NFS suites. This catches
+missing permissions for public pulls and failures in the published package. A failed check
 leaves the release and packages in place.
 
 To repeat the check, open [Verify release](https://github.com/Vicente-Cheng/Tundra/actions/workflows/verify-release.yml),
@@ -365,14 +365,19 @@ PATH="$PWD/bin:$PATH" ci/check-chart.sh
 
 Use a fresh, disposable Ubuntu 24.04 amd64 VM with loop devices, ext4, and
 kernel NFSv3 client support. Run as a regular user with passwordless sudo.
-Install Docker, Go, Make, Git, and the Helm version used in CI. The setup
-script installs k3s and system packages and mounts a test disk. Discard
+Install Docker, Go, Make, Git, Python 3 with PyYAML, and the Helm version
+used in CI. The setup script installs k3s and system packages and mounts a test disk. Discard
 the VM after testing.
 
 ```sh
 ci/setup-k3s.sh
 PATH="$PWD/bin:$PATH" KUBECONFIG="$PWD/bin/kubeconfig" make test-e2e
 ```
+
+On k3s, the runner installs the upstream NFS CSI chart 4.13.6 as a separate
+release using a verified archive and digest-pinned images. It runs the
+[static CSI example](examples/nfs-csi/) before the direct mount tests
+because E13 uninstalls Tundra. The driver stays on the disposable VM.
 
 Each run resolves `ghcr.io/polrstorage/arcticwolf:head` once and records the
 digest in `bin/e2e-logs/image.txt`. All tests use that digest and a controller
@@ -385,6 +390,9 @@ artifact from GitHub Actions for NFSExport status, events, and Pod logs.
 | E05–E08 | Access updates take effect, root and all squash map UIDs correctly, and two PVCs keep their data separate. |
 | E09–E10 | Direct I/O through the same open file descriptor succeeds after exporter and controller restarts. |
 | E11–E13 | Deleting an export removes its child resources and preserves the PVC UID and data. Uninstalling the chart preserves the CRD, the other export, and the source data. |
+| E20–E23 | Check CSI registration, bind the example PV/PVC, verify the original bytes in a Pod and reject writes on a read-only mount. |
+| E24–E26 | Write through a ReadWriteMany claim, check the data directly on the original PVC and share it between two Pods. |
+| E31 | Release the retained PV and verify the source PVC UID and both checksums after deleting the export. |
 
 ### Nightly NFS matrix
 
@@ -408,7 +416,7 @@ rolling k3s matrix.
 
 | Cluster | Kubernetes | Coverage |
 | --- | --- | --- |
-| Single-node k3s | N, N-1, N-2 | Controller tests with the matching envtest minor version and E01–E13 |
+| Single-node k3s | N, N-1, N-2 | Controller tests with the matching envtest minor version, E01–E13, E20–E26 and E31 |
 | kind with two workers | 1.37.0 | E14–E19 on separate worker networks |
 
 Each k3s job installs a cluster directly on its own GitHub-hosted Ubuntu VM.

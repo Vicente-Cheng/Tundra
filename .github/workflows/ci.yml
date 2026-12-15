@@ -82,7 +82,7 @@ jobs:
           go-version-file: go.mod
       - run: ci/install-tool.sh helm
       - run: ci/setup-k3s.sh
-      - name: Install the packaged chart and run E01–E13
+      - name: Install the packaged chart and run CSI and direct NFS tests
         id: nfs
         run: |
           PATH="$PWD/bin:$PATH" KUBECONFIG="$PWD/bin/kubeconfig" make test-e2e
