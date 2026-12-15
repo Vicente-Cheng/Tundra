@@ -121,6 +121,12 @@ kubectl -n "$NS" wait --for=condition=Ready nfsexport/reports --timeout=3m
 kubectl -n "$NS" get nfsexport reports -o jsonpath='{.status.endpoint}{"\n"}'
 ```
 
+### Mount from a Kubernetes Pod
+
+Use the [static NFS CSI example](examples/nfs-csi/) to expose the existing
+data through a separate ReadOnlyMany or ReadWriteMany claim. Install the
+upstream driver independently. Tundra needs no extra PV permissions.
+
 ### Mount the share
 
 On a Linux client that can reach the ClusterIP, install `nfs-utils` or
