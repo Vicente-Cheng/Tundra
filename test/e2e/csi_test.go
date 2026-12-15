@@ -40,11 +40,21 @@ func releaseCSI(claim, pv string) {
 
 func startConsumer(name, claim string) {
 	GinkgoHelper()
+	startConsumerOn(name, claim, "")
+}
+
+func startConsumerOn(name, claim, node string) {
+	GinkgoHelper()
+	selector := "{}"
+	if node != "" {
+		selector = fmt.Sprintf("{kubernetes.io/hostname: %s}", node)
+	}
 	create(fmt.Sprintf(`apiVersion: v1
 kind: Pod
 metadata:
   name: %s
 spec:
+  nodeSelector: %s
   automountServiceAccountToken: false
   terminationGracePeriodSeconds: 1
   restartPolicy: Never
@@ -59,8 +69,11 @@ spec:
     - name: data
       persistentVolumeClaim:
         claimName: %s
-`, name, claim))
+`, name, selector, claim))
 	kubectl("wait", "--for=condition=Ready", "pod/"+name, "--timeout=150s")
+	if node != "" {
+		Expect(kubectl("get", "pod/"+name, "-o", "jsonpath={.spec.nodeName}")).To(Equal(node))
+	}
 }
 
 func consumerChecksum(pod, file string) string {
