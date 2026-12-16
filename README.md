@@ -48,6 +48,8 @@ CONTROLLER_REPO=ghcr.io/vicente-cheng/tundra-controller
 DIGEST=$(docker buildx imagetools inspect "$CONTROLLER_REPO:head" | awk '$1 == "Digest:" {print $2}')
 CONTROLLER_IMAGE="$CONTROLLER_REPO@${DIGEST:?Unable to resolve the controller image}"
 ARCTICWOLF_IMAGE=$(ci/exporter-image.sh)
+# Replace this example with the client network seen by ArcticWolf.
+CLIENT_NETWORK=192.0.2.0/24
 ```
 
 The first GHCR publication may be private. For anonymous pulls, a maintainer
@@ -58,7 +60,8 @@ on the cluster. You can also copy the full controller reference from the
 
 If your test nodes already have the chart's default images
 (`tundra-controller:v0.1.0` and `arcticwolf:a3d078d`), omit both
-`--set-string` flags during installation.
+image overrides during installation. Also omit the `exporter.clients`
+override for this legacy exporter and for the local build below.
 
 #### Build the images locally (optional)
 
@@ -91,6 +94,7 @@ helm upgrade --install tundra ./charts/tundra \
   --namespace tundra-system --create-namespace \
   --set-string controller.image="$CONTROLLER_IMAGE" \
   --set-string exporter.image="$ARCTICWOLF_IMAGE" \
+  --set-string "exporter.clients[0]=$CLIENT_NETWORK" \
   --wait --timeout 3m
 kubectl -n tundra-system get deployment tundra
 ```
@@ -192,6 +196,30 @@ helm uninstall tundra -n tundra-system
   trusted CIDRs with `spec.service.loadBalancerSourceRanges` and verify that
   your provider enforces it. Allow TCP ports 111, 20048, and 2049 through
   the firewall for those clients.
+
+### ArcticWolf client access
+
+ArcticWolf builds with [client filtering](https://github.com/polrstorage/arcticwolf/commit/32a17e64)
+require a client list for every export. The Helm setting `exporter.clients`
+applies to all exports managed by the controller. Use the client IPs or
+CIDRs the server actually sees after network address translation. CSI
+mounts usually originate on the nodes. For example, in a Helm values file
+
+```yaml
+exporter:
+  clients: ["192.0.2.7", "2001:db8::/64"]
+```
+
+CI and charts packaged with the new exporter use `["*"]` to preserve the
+previous host policy. This admits any host that can reach the exporter
+from a reserved source port. Restrict access to trusted networks before
+exposing a Service. Keep load balancer source ranges and squash settings
+in place. Changing this setting rolls out the exporters.
+
+The source chart defaults to `[]` for the legacy `a3d078d` image, which
+rejects the new field. An empty list omits the field. Never use an empty
+list to deny access. Keep older releases such as RC2 paired with their
+pinned exporter.
 
 ### Readiness and recovery
 
