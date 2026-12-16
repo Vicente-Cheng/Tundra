@@ -135,8 +135,7 @@ upstream driver independently. Tundra needs no extra PV permissions.
 
 On a Linux client that can reach the ClusterIP, install `nfs-utils` or
 `nfs-common`. Replace the example IP with the `server` address from the
-previous command. With `nolock`, file locks are local to each client. Clients
-on different machines cannot use them to coordinate writes.
+previous command.
 
 ```sh
 SERVER='10.96.0.10'  # Replace with status.endpoint.server
@@ -144,6 +143,21 @@ sudo mkdir -p /mnt/nfsexport-test
 sudo mount -t nfs -o ro,nfsvers=3,tcp,nolock "$SERVER:/reports" /mnt/nfsexport-test
 ls /mnt/nfsexport-test
 ```
+
+### File locking across clients
+
+With NFSv3 `nolock`, two clients can both successfully acquire an exclusive
+`flock()` or POSIX `fcntl()` lock on the same file. This applies to Pods
+using a ReadWriteMany claim on different nodes. Applications that depend
+on these locks for mutual exclusion risk lost updates or data corruption.
+Use a single writer or give each writer separate files. Keep workloads
+that need distributed file locks off these mounts.
+
+The kind suite checks this limitation on the two direct worker mounts.
+E32 tests `flock()` and E33 tests `fcntl(F_SETLK)`. A separate process
+must fail to take the lock on the holder's mount, succeed on the other
+client, and succeed locally once the holder closes the file. Both clients
+check the same random file contents before attempting a lock.
 
 ### Check recovery after a restart
 
@@ -452,8 +466,8 @@ K3S_VERSION=v1.37.3+k3s1 ci/setup-k3s.sh
 make test-e2e
 ```
 
-For a multi-node run, use a separate VM with kubectl, nsenter, and Docker
-running in rootful mode.
+For a multi-node run, use a separate VM with Python 3, kubectl, nsenter,
+and Docker running in rootful mode.
 
 ```sh
 ci/install-tool.sh kind
