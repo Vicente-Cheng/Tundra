@@ -56,6 +56,18 @@ var _ = Describe("Multi-node RWO export", Label("kind"), Ordered, func() {
 		Expect(checksum(remote)).To(Equal(sum))
 	})
 
+	// Both mounts are writable here. Keep the lock checks ahead of E18,
+	// which switches the export to read-only.
+	It("E32 limits flock exclusion to one NFS client with nolock", func() {
+		Expect(export.Status.Endpoint.MountOptions).To(ContainElement("nolock"))
+		command("", "python3", "nolock.py", "flock", local, remote)
+	})
+
+	It("E33 limits fcntl record locks to one NFS client with nolock", func() {
+		Expect(export.Status.Endpoint.MountOptions).To(ContainElement("nolock"))
+		command("", "python3", "nolock.py", "fcntl", local, remote)
+	})
+
 	It("E16 verifies concurrent 16 MiB writes from the opposite client", func() {
 		// ArcticWolf uses nolock. Each client owns a separate file.
 		first, second := make([]byte, 16<<20), make([]byte, 16<<20)
