@@ -7,6 +7,7 @@ import (
 	"os"
 	"time"
 
+	api "github.com/Vicente-Cheng/Tundra/api/v1alpha1"
 	app "k8s.io/api/apps/v1"
 	core "k8s.io/api/core/v1"
 	discovery "k8s.io/api/discovery/v1"
@@ -16,7 +17,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
-	api "github.com/Vicente-Cheng/Tundra/api/v1alpha1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -25,9 +25,10 @@ import (
 
 type NFSExportReconciler struct {
 	client.Client
-	Scheme *runtime.Scheme
-	Reader client.Reader
-	Image  string
+	Scheme     *runtime.Scheme
+	Reader     client.Reader
+	Image      string
+	clientList string
 }
 
 // +kubebuilder:rbac:groups=storage.polr.io,resources=nfsexports,verbs=get;list;watch
@@ -106,7 +107,7 @@ func (r *NFSExportReconciler) sync(ctx context.Context, e *api.NFSExport) (*api.
 		return nil, "Initializing", "Recording signing key identity", nil
 	}
 
-	config := exportConfig(e)
+	config := exportConfig(e, r.clientList)
 	cm := &core.ConfigMap{ObjectMeta: childMeta(e), Data: map[string]string{"config.toml": config}}
 	svc := desiredService(e)
 	deploy := desiredDeployment(e, r.Image, config)
@@ -220,6 +221,11 @@ func (r *NFSExportReconciler) podMessage(ctx context.Context, e *api.NFSExport) 
 const claimIndex = "spec.source.persistentVolumeClaim.claimName"
 
 func (r *NFSExportReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	list, err := clientConfig(os.Getenv("ARCTICWOLF_CLIENTS"))
+	if err != nil {
+		return err
+	}
+	r.clientList = list
 	r.Reader = mgr.GetAPIReader()
 	r.Image = os.Getenv("ARCTICWOLF_IMAGE")
 	if r.Image == "" {
