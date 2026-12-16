@@ -21,6 +21,8 @@ values = chart / "values.yaml"
 data = yaml.safe_load(values.read_text())
 data["controller"]["image"] = sys.argv[2]
 data["exporter"]["image"] = sys.argv[3]
+# Preserve the existing reachability policy for the tested ArcticWolf build.
+data["exporter"]["clients"] = ["*"]
 values.write_text(yaml.safe_dump(data, sort_keys=False))
 
 metadata = chart / "Chart.yaml"

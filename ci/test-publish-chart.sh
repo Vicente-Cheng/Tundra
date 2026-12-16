@@ -22,6 +22,7 @@ manager = objects["Deployment"]["spec"]["template"]["spec"]["containers"][0]
 assert manager["image"] == Path("bin/controller-image.txt").read_text().strip()
 env = {item["name"]: item["value"] for item in manager["env"]}
 assert env["ARCTICWOLF_IMAGE"] == os.environ["TUNDRA_EXPORTER_IMAGE"]
+assert env["ARCTICWOLF_CLIENTS"] == '["*"]'
 PY
 
 ci/test-create-release.sh
