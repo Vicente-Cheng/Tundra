@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-
 	"fmt"
+	"net/netip"
+
+	api "github.com/Vicente-Cheng/Tundra/api/v1alpha1"
 	jsonpatch "github.com/evanphx/json-patch/v5"
 	app "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
@@ -16,7 +18,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/strategicpatch"
 	"k8s.io/utils/ptr"
-	api "github.com/Vicente-Cheng/Tundra/api/v1alpha1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -28,7 +29,37 @@ func childMeta(e *api.NFSExport) metav1.ObjectMeta {
 	return metav1.ObjectMeta{Name: resourceName(e), Namespace: e.Namespace, Labels: map[string]string{exportLabel: string(e.UID)}}
 }
 func digest(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
-func exportConfig(e *api.NFSExport) string {
+
+// Older ArcticWolf builds reject the clients field. Only emit it when the
+// operator selects a client policy for an exporter that supports it.
+func clientConfig(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	var clients []string
+	if err := json.Unmarshal([]byte(raw), &clients); err != nil || len(clients) == 0 {
+		return "", fmt.Errorf("ARCTICWOLF_CLIENTS must be a non-empty JSON array of IPs or CIDRs, or [\"*\"]")
+	}
+	for _, value := range clients {
+		if value == "*" && len(clients) == 1 {
+			continue
+		}
+		if ip, err := netip.ParseAddr(value); err == nil && ip.Zone() == "" {
+			continue
+		}
+		if _, err := netip.ParsePrefix(value); err != nil {
+			return "", fmt.Errorf("invalid IP or CIDR in ARCTICWOLF_CLIENTS: %q", value)
+		}
+	}
+	// Re-encode the validated strings so input whitespace cannot affect TOML.
+	list, err := json.Marshal(clients)
+	if err != nil {
+		return "", err
+	}
+	return "clients = " + string(list) + "\n", nil
+}
+
+func exportConfig(e *api.NFSExport, clientList string) string {
 	return fmt.Sprintf(`[server]
 mount_port = 20048
 handle_key_file = "/run/secrets/arcticwolf/handle.key"
@@ -40,7 +71,7 @@ backend = "local"
 path = "/srv/export"
 read_only = %t
 squash = %q
-`, e.Spec.ExportPath, ptr.Deref(e.Spec.ReadOnly, true), e.Spec.Squash)
+%s`, e.Spec.ExportPath, ptr.Deref(e.Spec.ReadOnly, true), e.Spec.Squash, clientList)
 }
 
 func desiredDeployment(e *api.NFSExport, image, config string) *app.Deployment {

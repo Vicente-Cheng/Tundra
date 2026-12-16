@@ -15,6 +15,32 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+var _ = Describe("ArcticWolf client policy", func() {
+	It("omits the field for legacy images", func() {
+		list, err := clientConfig("")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(exportConfig(&api.NFSExport{}, list)).NotTo(ContainSubstring("clients"))
+	})
+
+	It("accepts explicit hosts, networks or a standalone wildcard", func() {
+		list, err := clientConfig(`["192.0.2.1", "2001:db8::/64"]`)
+		Expect(err).NotTo(HaveOccurred())
+		config := exportConfig(&api.NFSExport{}, list)
+		Expect(config).To(ContainSubstring(`clients = ["192.0.2.1","2001:db8::/64"]`))
+		Expect(config).NotTo(ContainSubstring("insecure_ports"))
+		list, err = clientConfig(`["*"]`)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(list).To(Equal("clients = [\"*\"]\n"))
+	})
+
+	It("refuses malformed lists and ambiguous wildcards", func() {
+		for _, raw := range []string{`null`, `[]`, `"*"`, `["node"]`, `["*", "10.0.0.1"]`, `["10.0.0.0/33"]`} {
+			_, err := clientConfig(raw)
+			Expect(err).To(HaveOccurred(), raw)
+		}
+	})
+})
+
 var _ = Describe("PVC export lifecycle", func() {
 	It("pins the source and key, reconciles a pending claim, advertises a ready endpoint and stops on key loss", func() {
 		e := &api.NFSExport{ObjectMeta: metav1.ObjectMeta{Name: "reports", Namespace: "default"}, Spec: api.NFSExportSpec{Source: api.ExportSource{PersistentVolumeClaim: api.PVCReference{ClaimName: "reports-data"}}, ExportPath: "/reports"}}
