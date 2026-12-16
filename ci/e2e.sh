@@ -82,7 +82,8 @@ else
   helm package charts/tundra -d bin
   version=$(helm show chart charts/tundra | awk '/^version:/ {print $2}')
   export TUNDRA_CHART="$PWD/bin/tundra-$version.tgz"
-  overrides=(--set-string controller.image="$controller" --set-string exporter.image="$exporter")
+  overrides=(--set-string controller.image="$controller" --set-string exporter.image="$exporter"
+             --set-json 'exporter.clients=["*"]')
 fi
 helm install tundra "$TUNDRA_CHART" -n tundra-system --create-namespace \
   "${overrides[@]}" --atomic --wait --timeout 3m

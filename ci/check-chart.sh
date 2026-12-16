@@ -21,9 +21,19 @@ manager = pod["containers"][0]
 assert manager["image"] == "example.org/tundra:test"
 env = {item["name"]: item["value"] for item in manager["env"]}
 assert env["ARCTICWOLF_IMAGE"] == "example.org/arcticwolf:test"
+assert "ARCTICWOLF_CLIENTS" not in env
 for kind in ("Role", "ClusterRole"):
     binding = objects[kind + "Binding"]
     assert binding["roleRef"]["name"] == objects[kind]["metadata"]["name"]
     assert binding["subjects"][0]["namespace"] == "tundra-check"
     assert binding["subjects"][0]["name"] == pod["serviceAccountName"]
 PY
+
+helm template smoke "$archive" --set-json 'exporter.clients=["192.0.2.7","2001:db8::/64"]' |
+  python3 -c '
+import json, sys, yaml
+manager = next(o for o in yaml.safe_load_all(sys.stdin) if o and o["kind"] == "Deployment")
+env = manager["spec"]["template"]["spec"]["containers"][0]["env"]
+value = next(item["value"] for item in env if item["name"] == "ARCTICWOLF_CLIENTS")
+assert json.loads(value) == ["192.0.2.7", "2001:db8::/64"]
+'

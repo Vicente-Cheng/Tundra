@@ -6,3 +6,5 @@ controller:
 exporter:
   # The exporter runs in the NFSExport namespace, using its default ServiceAccount.
   image: arcticwolf:a3d078d
+  # Legacy images require omission. Current images need IPs, CIDRs or ["*"].
+  clients: []
