@@ -1,6 +1,7 @@
 package v1alpha1
 
 import (
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -20,6 +21,43 @@ type ExportService struct {
 	// CIDRs allowed to reach a LoadBalancer (provider support required).
 	LoadBalancerSourceRanges []string `json:"loadBalancerSourceRanges,omitempty"`
 }
+
+// LockState selects persistent storage for ArcticWolf's NLM recovery records.
+// +kubebuilder:validation:XValidation:rule="!has(self.existingClaim) || (!has(self.storageClassName) && !has(self.size))",message="existingClaim cannot be combined with storageClassName or size"
+type LockState struct {
+	// ExistingClaim names a dedicated state PVC in the export namespace.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	ExistingClaim string `json:"existingClaim,omitempty"`
+	// StorageClassName selects the class for a new state PVC. Omit it for the cluster default.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	StorageClassName string `json:"storageClassName,omitempty"`
+	// Size requests storage for a new state PVC. Defaults to 64Mi for managed claims.
+	// +kubebuilder:validation:XValidation:rule="quantity(string(self)).isGreaterThan(quantity('0'))",message="size must be a positive storage quantity"
+	Size *resource.Quantity `json:"size,omitempty"`
+}
+
+// ManagedSize applies the default only when provisioning a claim. A schema
+// default on size would also populate it alongside existingClaim.
+func (s *LockState) ManagedSize() resource.Quantity {
+	if s == nil || s.Size == nil {
+		return resource.MustParse("64Mi")
+	}
+	return s.Size.DeepCopy()
+}
+
+// ExportLocking requests NFSv3 cross-client file locks.
+type ExportLocking struct {
+	// Enabled requests NLM locking. It defaults to false.
+	// +kubebuilder:default=false
+	Enabled bool `json:"enabled,omitempty"`
+	// State configures the recovery PVC used when locking is enabled.
+	State *LockState `json:"state,omitempty"`
+}
+
+// +kubebuilder:validation:XValidation:rule="!has(self.locking) || !has(self.locking.state) || !has(self.locking.state.existingClaim) || self.locking.state.existingClaim != self.source.persistentVolumeClaim.claimName",message="locking state must use a different PVC from the export source"
+// +kubebuilder:validation:XValidation:rule="!has(self.locking) || !self.locking.enabled || !has(self.service) || self.service.type == 'ClusterIP'",message="locking requires a ClusterIP service"
 type NFSExportSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="source is immutable"
 	Source ExportSource `json:"source"`
@@ -33,6 +71,9 @@ type NFSExportSpec struct {
 	// +kubebuilder:validation:Enum=root;all
 	Squash  string        `json:"squash,omitempty"`
 	Service ExportService `json:"service,omitempty"`
+	// Locking is disabled by default. This controller does not yet serve NLM exports.
+	// +kubebuilder:default={}
+	Locking *ExportLocking `json:"locking,omitempty"`
 }
 type Endpoint struct {
 	Server       string   `json:"server"`

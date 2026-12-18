@@ -52,6 +52,49 @@ spec:
                 x-kubernetes-validations:
                 - message: exportPath is immutable
                   rule: self == oldSelf
+              locking:
+                default: {}
+                description: Locking is disabled by default. This controller does
+                  not yet serve NLM exports.
+                properties:
+                  enabled:
+                    default: false
+                    description: Enabled requests NLM locking. It defaults to false.
+                    type: boolean
+                  state:
+                    description: State configures the recovery PVC used when locking
+                      is enabled.
+                    properties:
+                      existingClaim:
+                        description: ExistingClaim names a dedicated state PVC in
+                          the export namespace.
+                        maxLength: 253
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                        type: string
+                      size:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: Size requests storage for a new state PVC. Defaults
+                          to 64Mi for managed claims.
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                        x-kubernetes-validations:
+                        - message: size must be a positive storage quantity
+                          rule: quantity(string(self)).isGreaterThan(quantity('0'))
+                      storageClassName:
+                        description: StorageClassName selects the class for a new
+                          state PVC. Omit it for the cluster default.
+                        maxLength: 253
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                        type: string
+                    type: object
+                    x-kubernetes-validations:
+                    - message: existingClaim cannot be combined with storageClassName
+                        or size
+                      rule: '!has(self.existingClaim) || (!has(self.storageClassName)
+                        && !has(self.size))'
+                type: object
               readOnly:
                 default: true
                 type: boolean
@@ -98,6 +141,13 @@ spec:
             - exportPath
             - source
             type: object
+            x-kubernetes-validations:
+            - message: locking state must use a different PVC from the export source
+              rule: '!has(self.locking) || !has(self.locking.state) || !has(self.locking.state.existingClaim)
+                || self.locking.state.existingClaim != self.source.persistentVolumeClaim.claimName'
+            - message: locking requires a ClusterIP service
+              rule: '!has(self.locking) || !self.locking.enabled || !has(self.service)
+                || self.service.type == ''ClusterIP'''
           status:
             properties:
               conditions:
