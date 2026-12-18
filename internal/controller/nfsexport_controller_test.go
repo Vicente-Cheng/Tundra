@@ -7,6 +7,7 @@ import (
 	app "k8s.io/api/apps/v1"
 	core "k8s.io/api/core/v1"
 	discovery "k8s.io/api/discovery/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -73,6 +74,7 @@ var _ = Describe("PVC export lifecycle", func() {
 		Expect(reconcile()).To(Equal("Available"))
 		Expect(e.Status.Endpoint.Server).NotTo(BeEmpty())
 		Expect(e.Status.Endpoint.Share).To(Equal("/reports"))
+		Expect(e.Status.Endpoint.MountOptions).To(Equal([]string{"nfsvers=3", "tcp", "nolock"}))
 		Expect(reconcile()).To(Equal("Available"))
 		By("leaving a healthy deployment unchanged on repeated reconciliation")
 		Expect(k8sClient.Get(ctx, key, &d)).To(Succeed())
@@ -145,5 +147,58 @@ var _ = Describe("PVC export lifecycle", func() {
 		Expect(k8sClient.Get(ctx, key, export)).To(Succeed())
 		Expect(meta.FindStatusCondition(export.Status.Conditions, "Ready").Reason).To(Equal("UnsupportedVolumeMode"))
 		Expect(export.Status.Endpoint).To(BeNil())
+	})
+})
+
+var _ = Describe("Unsupported locking requests", func() {
+	It("never serves a nolock exporter for a locking request", func() {
+		claim := &core.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: "locked-data", Namespace: "default"},
+			Spec: core.PersistentVolumeClaimSpec{
+				AccessModes: []core.PersistentVolumeAccessMode{core.ReadWriteOnce},
+				Resources:   core.VolumeResourceRequirements{Requests: core.ResourceList{core.ResourceStorage: resource.MustParse("1Gi")}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, claim)).To(Succeed())
+		e := &api.NFSExport{
+			ObjectMeta: metav1.ObjectMeta{Name: "locked", Namespace: "default"},
+			Spec: api.NFSExportSpec{
+				Source:     api.ExportSource{PersistentVolumeClaim: api.PVCReference{ClaimName: claim.Name}},
+				ExportPath: "/locked",
+				Locking:    &api.ExportLocking{Enabled: true},
+			},
+		}
+		Expect(k8sClient.Create(ctx, e)).To(Succeed())
+		key := client.ObjectKeyFromObject(e)
+		r := NFSExportReconciler{Client: k8sClient, Reader: k8sClient, Scheme: k8sClient.Scheme(), Image: "arcticwolf:test"}
+		reconcile := func() *metav1.Condition {
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, key, e)).To(Succeed())
+			return meta.FindStatusCondition(e.Status.Conditions, "Ready")
+		}
+		ready := reconcile()
+		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+		Expect(ready.Reason).To(Equal("LockingUnsupported"))
+		Expect(e.Status.Endpoint).To(BeNil())
+		var d app.Deployment
+		deployment := client.ObjectKey{Namespace: e.Namespace, Name: resourceName(e)}
+		err := k8sClient.Get(ctx, deployment, &d)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue())
+
+		e.Spec.Locking.Enabled = false
+		Expect(k8sClient.Update(ctx, e)).To(Succeed())
+		Expect(reconcile().Reason).To(Equal("Initializing"))
+		Expect(reconcile().Reason).To(Equal("Initializing"))
+		Expect(reconcile().Reason).To(Equal("ExporterPending"))
+		Expect(k8sClient.Get(ctx, deployment, &d)).To(Succeed())
+		Expect(d.DeletionTimestamp).To(BeNil())
+
+		e.Spec.Locking.Enabled = true
+		Expect(k8sClient.Update(ctx, e)).To(Succeed())
+		Expect(reconcile().Reason).To(Equal("LockingUnsupported"))
+		Expect(k8sClient.Get(ctx, deployment, &d)).To(Succeed())
+		Expect(d.DeletionTimestamp).NotTo(BeNil())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(claim), claim)).To(Succeed())
 	})
 })
