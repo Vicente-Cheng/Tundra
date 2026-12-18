@@ -34,7 +34,8 @@ type NFSExportReconciler struct {
 // +kubebuilder:rbac:groups=storage.polr.io,resources=nfsexports,verbs=get;list;watch
 // +kubebuilder:rbac:groups=storage.polr.io,resources=nfsexports/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=storage.polr.io,resources=nfsexports/finalizers,verbs=update
-// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims;pods,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create
 // +kubebuilder:rbac:groups="",resources=configmaps;services,verbs=get;list;watch;create;patch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;patch;delete
