@@ -221,21 +221,37 @@ helm uninstall tundra -n tundra-system
 
 Omit `spec.locking` or set `spec.locking.enabled: false` to keep the current
 `nolock` mount options. The CRD accepts locking requests for ClusterIP
-exports. This controller does not yet configure NLM or create state PVCs.
+exports. This preview prepares persistent recovery storage. NLM serving is
+still pending.
 
-**Do not enable locking on a live export.** With `enabled: true`, this
-controller stops the exporter, clears the advertised endpoint and reports
-`Ready=False` with reason `LockingUnsupported`. Set the field back to
-`false` to resume normal reconciliation. The source PVC stays intact.
+**Do not enable locking on a live export.** With `enabled: true`, Tundra
+stops the exporter and clears its endpoint. After recording the source
+and state PVCs it reports `Ready=False` with reason `LockingUnsupported`.
+Set the field back to `false` to resume normal reconciliation.
 
-The optional `spec.locking.state` fields describe recovery storage for a
-future locking-capable controller. Choose one of the following configurations.
+Choose one storage option under `spec.locking.state`.
 
-- For a managed PVC, use a positive Kubernetes storage quantity in `size`
-  (default `64Mi`) and optionally select a `storageClassName`. Omitting the
-  class selects the cluster default.
-- For an existing PVC, set only `existingClaim` to a dedicated claim in the
-  export namespace. The name must differ from the source claim.
+- Omit `state` to create a ReadWriteOnce filesystem PVC named
+  `nfs-<export UID>-state` in the export namespace. The request defaults
+  to `64Mi` and the cluster default StorageClass. Set `size` and
+  `storageClassName` to override these values before creation. Tundra
+  leaves existing PVC specs unchanged.
+- Set only `existingClaim` to use a dedicated writable filesystem PVC
+  in the same namespace. Keep it separate from the source and all other
+  exports. Tundra waits for the named PVC and never creates it.
+
+The controller records `status.statePVCName` and `status.statePVCUID` even
+for pending claims. A StorageClass with `WaitForFirstConsumer` may leave the
+claim pending until a future exporter mounts it. If a pinned PVC disappears
+or its UID changes, Tundra reports `StatePVCLost` or `StatePVCReplaced` and
+refuses to start with empty recovery storage. Restore the original selection
+if you see `StatePVCChanged`.
+
+Disabling locking keeps the recorded identity. Deleting the NFSExport
+leaves both PVCs in place. Check for dependent clients and back up recovery
+records before manually removing a retained claim. The Helm ClusterRole
+adds PVC creation permission across namespaces. Restrict who can create
+or update exports and apply storage quotas where appropriate.
 
 ### ArcticWolf client access
 
@@ -427,6 +443,7 @@ artifact from GitHub Actions for NFSExport status, events, and Pod logs.
 | E20–E23 | Check CSI registration, bind the example PV/PVC, verify the original bytes in a Pod and reject writes on a read-only mount. |
 | E24–E26 | Write through a ReadWriteMany claim, check the data directly on the original PVC and share it between two Pods. |
 | E31 | Release the retained PV and verify the source PVC UID and both checksums after deleting the export. |
+| E34 | Verify state PVC creation and retention on k3s and kind with the source chart. Published chart verification skips this case. |
 
 ### Nightly NFS matrix
 
@@ -450,8 +467,8 @@ rolling k3s matrix.
 
 | Cluster | Kubernetes | Coverage |
 | --- | --- | --- |
-| Single-node k3s | N, N-1, N-2 | Controller tests with the matching envtest minor version, E01–E13, E20–E26 and E31 |
-| kind with two workers | 1.37.0 | E14–E19 on separate worker networks and E27–E30 with CSI consumer Pods |
+| Single-node k3s | N, N-1, N-2 | Controller tests with the matching envtest minor version, E01–E13, E20–E26, E31 and E34 |
+| kind with two workers | 1.37.0 | E14–E19 and E32–E33 on worker networks, E27–E30 with CSI consumer Pods and E34 |
 
 Each k3s job installs a cluster directly on its own GitHub-hosted Ubuntu VM.
 The multi-node job runs two kind workers on a separate VM. Both workers
