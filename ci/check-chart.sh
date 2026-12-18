@@ -16,6 +16,14 @@ import yaml
 with open("bin/rendered.yaml") as f:
     objects = {item["kind"]: item for item in yaml.safe_load_all(f) if item}
 assert objects["CustomResourceDefinition"]["metadata"]["name"] == "nfsexports.storage.polr.io"
+rules = objects["ClusterRole"]["rules"]
+
+def verbs(resource):
+    return {verb for rule in rules if "" in rule["apiGroups"] and resource in rule["resources"]
+            for verb in rule["verbs"]}
+
+assert verbs("persistentvolumeclaims") == {"get", "list", "watch", "create"}
+assert verbs("pods") == {"get", "list", "watch"}
 pod = objects["Deployment"]["spec"]["template"]["spec"]
 manager = pod["containers"][0]
 assert manager["image"] == "example.org/tundra:test"

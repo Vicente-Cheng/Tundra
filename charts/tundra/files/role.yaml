@@ -19,17 +19,17 @@ rules:
   - ""
   resources:
   - persistentvolumeclaims
-  - pods
+  - secrets
   verbs:
+  - create
   - get
   - list
   - watch
 - apiGroups:
   - ""
   resources:
-  - secrets
+  - pods
   verbs:
-  - create
   - get
   - list
   - watch
