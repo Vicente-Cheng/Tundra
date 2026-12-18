@@ -96,7 +96,12 @@ run_suite() {
   go test -tags=e2e -count=1 -timeout=20m -v ./test/e2e -ginkgo.v -ginkgo.label-filter="$1" -ginkgo.fail-on-empty
 }
 
-# Run CSI first because E13 uninstalls the Tundra release.
+# Older published CRDs do not expose state PVC identity.
+if [[ -z "${TUNDRA_RELEASE_CHART:-}" ]]; then
+  run_suite state-pvc
+fi
+
+# Run CSI before the direct mounts because E13 uninstalls Tundra.
 ci/setup-nfs-csi.sh
 run_suite "csi-$cluster"
 run_suite "$cluster"
