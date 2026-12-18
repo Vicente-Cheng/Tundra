@@ -1,0 +1,30 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: nlm
+spec:
+  type: ClusterIP
+  selector: {app: nlm}
+  ports:
+    - {name: portmap, port: 111}
+    - {name: nfs, port: 2049}
+    - {name: mount, port: 20048}
+    - {name: nlm, port: 4045}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: 64Mi}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: state
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: 64Mi}

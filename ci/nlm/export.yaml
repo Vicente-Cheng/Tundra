@@ -1,0 +1,101 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nlm
+data:
+  config.toml: |
+    [server]
+    mount_port = 20048
+    nlm_port = 4045
+    state_dir = "/var/lib/arcticwolf"
+    handle_key_file = "/run/keys/handle.key"
+
+    [locks]
+    notify_name = "CLUSTER_IP"
+
+    [admin]
+    enabled = true
+    socket_path = "/tmp/admin.sock"
+
+    [[exports]]
+    name = "/data"
+    uid = 1
+    clients = ["*"]
+    read_only = false
+    squash = "root"
+    backend = "local"
+    path = "/srv/export"
+    handles = "kernel"
+
+    [logging]
+    level = "info"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nlm
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: nlm}
+  template:
+    metadata:
+      labels: {app: nlm}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: arcticwolf
+          # polrstorage/arcticwolf@1b2f606 (PR #113)
+          image: ghcr.io/polrstorage/arcticwolf@sha256:3402dc832b4b744577cbd90730ea23bc70c993f6b87d72ae7ff6d543eecf8619
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              add: [DAC_READ_SEARCH, SETUID, SETGID, NET_BIND_SERVICE]
+          readinessProbe:
+            tcpSocket: {port: 4045}
+            periodSeconds: 1
+          volumeMounts:
+            - {name: config, mountPath: /etc/arcticwolf, readOnly: true}
+            - {name: key, mountPath: /run/keys, readOnly: true}
+            - {name: data, mountPath: /srv/export}
+            - {name: state, mountPath: /var/lib/arcticwolf}
+      volumes:
+        - name: config
+          configMap: {name: nlm}
+        - name: key
+          secret: {secretName: nlm, defaultMode: 0400}
+        - name: data
+          persistentVolumeClaim: {claimName: data}
+        - name: state
+          persistentVolumeClaim: {claimName: state}
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: VOLUME_ID
+spec:
+  accessModes: [ReadWriteMany]
+  capacity: {storage: 64Mi}
+  storageClassName: ""
+  persistentVolumeReclaimPolicy: Retain
+  claimRef: {namespace: tundra-nlm, name: shared}
+  mountOptions: [nfsvers=3, tcp]
+  csi:
+    driver: nfs.csi.k8s.io
+    volumeHandle: VOLUME_ID
+    volumeAttributes:
+      server: "CLUSTER_IP"
+      share: /data
+      mountPermissions: "0"
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: shared
+spec:
+  accessModes: [ReadWriteMany]
+  volumeName: VOLUME_ID
+  storageClassName: ""
+  resources:
+    requests: {storage: 64Mi}
