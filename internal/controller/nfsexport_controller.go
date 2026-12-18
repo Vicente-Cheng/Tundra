@@ -74,6 +74,10 @@ func (r *NFSExportReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 }
 
 func (r *NFSExportReconciler) sync(ctx context.Context, e *api.NFSExport) (*api.Endpoint, string, string, error) {
+	// Never advertise a nolock export as satisfying a request for NLM.
+	if e.Spec.Locking != nil && e.Spec.Locking.Enabled {
+		return nil, "LockingUnsupported", "This controller does not yet support NFSv3 locking", r.stop(ctx, e)
+	}
 	var pvc core.PersistentVolumeClaim
 	err := r.Reader.Get(ctx, client.ObjectKey{Namespace: e.Namespace, Name: e.Spec.Source.PersistentVolumeClaim.ClaimName}, &pvc)
 	if apierrors.IsNotFound(err) {
