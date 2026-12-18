@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: CLIENT_NAME
+  labels: {app: client}
+spec:
+  nodeSelector: {kubernetes.io/hostname: "WORKER_NAME"}
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: client
+      image: python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+      command: [python3, -u, /test/locks.py, CLIENT_NAME, /data, "CLUSTER_IP"]
+      volumeMounts:
+        - {name: data, mountPath: /data}
+        - {name: test, mountPath: /test, readOnly: true}
+  volumes:
+    - name: data
+      persistentVolumeClaim: {claimName: shared}
+    - name: test
+      configMap: {name: client}
