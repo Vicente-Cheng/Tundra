@@ -177,6 +177,7 @@ var _ = Describe("Unsupported locking requests", func() {
 			Expect(k8sClient.Get(ctx, key, e)).To(Succeed())
 			return meta.FindStatusCondition(e.Status.Conditions, "Ready")
 		}
+		Expect(reconcile().Reason).To(Equal("Initializing"))
 		ready := reconcile()
 		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
 		Expect(ready.Reason).To(Equal("LockingUnsupported"))
@@ -188,7 +189,6 @@ var _ = Describe("Unsupported locking requests", func() {
 
 		e.Spec.Locking.Enabled = false
 		Expect(k8sClient.Update(ctx, e)).To(Succeed())
-		Expect(reconcile().Reason).To(Equal("Initializing"))
 		Expect(reconcile().Reason).To(Equal("Initializing"))
 		Expect(reconcile().Reason).To(Equal("ExporterPending"))
 		Expect(k8sClient.Get(ctx, deployment, &d)).To(Succeed())

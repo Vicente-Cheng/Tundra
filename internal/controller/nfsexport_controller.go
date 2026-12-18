@@ -75,10 +75,6 @@ func (r *NFSExportReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 }
 
 func (r *NFSExportReconciler) sync(ctx context.Context, e *api.NFSExport) (*api.Endpoint, string, string, error) {
-	// Never advertise a nolock export as satisfying a request for NLM.
-	if e.Spec.Locking != nil && e.Spec.Locking.Enabled {
-		return nil, "LockingUnsupported", "This controller does not yet support NFSv3 locking", r.stop(ctx, e)
-	}
 	var pvc core.PersistentVolumeClaim
 	err := r.Reader.Get(ctx, client.ObjectKey{Namespace: e.Namespace, Name: e.Spec.Source.PersistentVolumeClaim.ClaimName}, &pvc)
 	if apierrors.IsNotFound(err) {
@@ -96,9 +92,20 @@ func (r *NFSExportReconciler) sync(ctx context.Context, e *api.NFSExport) (*api.
 	if pvc.Spec.VolumeMode != nil && *pvc.Spec.VolumeMode == core.PersistentVolumeBlock {
 		return nil, "UnsupportedVolumeMode", "ArcticWolf requires a filesystem PVC", r.stop(ctx, e)
 	}
+	// Never advertise a nolock export as satisfying a request for NLM.
+	locking := e.Spec.Locking != nil && e.Spec.Locking.Enabled
+	if locking {
+		if err := r.stop(ctx, e); err != nil {
+			return nil, "", "", err
+		}
+	}
 	if e.Status.SourcePVCUID == "" {
 		e.Status.SourcePVCUID = string(pvc.UID)
 		return nil, "Initializing", "Recording source PVC identity", nil
+	}
+	if locking {
+		reason, message, err := r.reconcileStatePVC(ctx, e)
+		return nil, reason, message, err
 	}
 	key, err := r.handleKey(ctx, e)
 	if err != nil {
@@ -223,7 +230,16 @@ func (r *NFSExportReconciler) podMessage(ctx context.Context, e *api.NFSExport) 
 	return "Waiting for ArcticWolf Pod readiness; inspect Pod events for volume mount or attach errors", nil
 }
 
-const claimIndex = "spec.source.persistentVolumeClaim.claimName"
+const claimIndex = "referencedPVC"
+
+func referencedPVCs(obj client.Object) []string {
+	e := obj.(*api.NFSExport)
+	names := []string{e.Spec.Source.PersistentVolumeClaim.ClaimName}
+	if e.Spec.Locking != nil && e.Spec.Locking.Enabled {
+		names = append(names, statePVCName(e))
+	}
+	return names
+}
 
 func (r *NFSExportReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	list, err := clientConfig(os.Getenv("ARCTICWOLF_CLIENTS"))
@@ -236,9 +252,7 @@ func (r *NFSExportReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Image == "" {
 		r.Image = "arcticwolf:a3d078d"
 	}
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &api.NFSExport{}, claimIndex, func(obj client.Object) []string {
-		return []string{obj.(*api.NFSExport).Spec.Source.PersistentVolumeClaim.ClaimName}
-	}); err != nil {
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &api.NFSExport{}, claimIndex, referencedPVCs); err != nil {
 		return err
 	}
 	pvcRequests := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []ctrl.Request {
