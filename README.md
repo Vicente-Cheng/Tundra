@@ -217,6 +217,26 @@ helm uninstall tundra -n tundra-system
   your provider enforces it. Allow TCP ports 111, 20048, and 2049 through
   the firewall for those clients.
 
+### NFSv3 locking API preview
+
+Omit `spec.locking` or set `spec.locking.enabled: false` to keep the current
+`nolock` mount options. The CRD accepts locking requests for ClusterIP
+exports. This controller does not yet configure NLM or create state PVCs.
+
+**Do not enable locking on a live export.** With `enabled: true`, this
+controller stops the exporter, clears the advertised endpoint and reports
+`Ready=False` with reason `LockingUnsupported`. Set the field back to
+`false` to resume normal reconciliation. The source PVC stays intact.
+
+The optional `spec.locking.state` fields describe recovery storage for a
+future locking-capable controller. Choose one of the following configurations.
+
+- For a managed PVC, use a positive Kubernetes storage quantity in `size`
+  (default `64Mi`) and optionally select a `storageClassName`. Omitting the
+  class selects the cluster default.
+- For an existing PVC, set only `existingClaim` to a dedicated claim in the
+  export namespace. The name must differ from the source claim.
+
 ### ArcticWolf client access
 
 ArcticWolf builds with [client filtering](https://github.com/polrstorage/arcticwolf/commit/32a17e64)
