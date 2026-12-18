@@ -1,0 +1,42 @@
+name: NFSv3 lock recovery
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/nlm.yml
+      - ci/nlm/**
+      - ci/setup-*.sh
+      - ci/install-tool.sh
+      - ci/kind-image
+      - ci/nfs-csi-values.yaml
+
+permissions:
+  contents: read
+
+jobs:
+  recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        cluster: [k3s, kind]
+    env:
+      KUBECONFIG: ${{ github.workspace }}/bin/kubeconfig
+      TUNDRA_CLUSTER: ${{ matrix.cluster }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Start the test cluster
+        run: |
+          ci/install-tool.sh helm
+          export PATH="$PWD/bin:$PATH"
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+          if [[ "$TUNDRA_CLUSTER" == kind ]]; then ci/install-tool.sh kind; fi
+          ci/setup-"$TUNDRA_CLUSTER".sh
+      - name: Install the NFS CSI driver
+        run: ci/setup-nfs-csi.sh
+      - name: Check NLM exclusion and reclaim through the ClusterIP
+        run: ci/nlm/run.sh
