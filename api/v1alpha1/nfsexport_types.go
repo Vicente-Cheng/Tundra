@@ -81,7 +81,11 @@ type Endpoint struct {
 	MountOptions []string `json:"mountOptions"`
 }
 type NFSExportStatus struct {
-	SourcePVCUID       string    `json:"sourcePVCUID,omitempty"`
+	SourcePVCUID string `json:"sourcePVCUID,omitempty"`
+	// StatePVCName and StatePVCUID pin the recovery claim across locking changes.
+	StatePVCName string `json:"statePVCName,omitempty"`
+	// StatePVCUID identifies the original claim even if its name is reused.
+	StatePVCUID        string    `json:"statePVCUID,omitempty"`
 	HandleKeyDigest    string    `json:"handleKeyDigest,omitempty"`
 	ObservedGeneration int64     `json:"observedGeneration,omitempty"`
 	Endpoint           *Endpoint `json:"endpoint,omitempty"`

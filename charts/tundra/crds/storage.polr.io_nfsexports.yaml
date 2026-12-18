@@ -231,6 +231,14 @@ spec:
                 type: integer
               sourcePVCUID:
                 type: string
+              statePVCName:
+                description: StatePVCName and StatePVCUID pin the recovery claim across
+                  locking changes.
+                type: string
+              statePVCUID:
+                description: StatePVCUID identifies the original claim even if its
+                  name is reused.
+                type: string
             type: object
         required:
         - spec
