@@ -135,7 +135,8 @@ upstream driver independently. Tundra needs no extra PV permissions.
 
 On a Linux client that can reach the ClusterIP, install `nfs-utils` or
 `nfs-common`. Replace the example IP with the `server` address from the
-previous command.
+previous command. The command below assumes the default locking mode.
+Use the options in `status.endpoint.mountOptions` for your export.
 
 ```sh
 SERVER='10.96.0.10'  # Replace with status.endpoint.server
@@ -145,6 +146,9 @@ ls /mnt/nfsexport-test
 ```
 
 ### File locking across clients
+
+Tundra defaults to `nolock`. For cross-client exclusion, configure
+[NFSv3 locking](#nfsv3-locking) before mounting the export.
 
 With NFSv3 `nolock`, two clients can both successfully acquire an exclusive
 `flock()` or POSIX `fcntl()` lock on the same file. This applies to Pods
@@ -217,17 +221,45 @@ helm uninstall tundra -n tundra-system
   your provider enforces it. Allow TCP ports 111, 20048, and 2049 through
   the firewall for those clients.
 
-### NFSv3 locking API preview
+### NFSv3 locking
 
-Omit `spec.locking` or set `spec.locking.enabled: false` to keep the current
-`nolock` mount options. The CRD accepts locking requests for ClusterIP
-exports. This preview prepares persistent recovery storage. NLM serving is
-still pending.
+Set `spec.locking.enabled` to `true` on a ClusterIP export to use the
+NFSv3 Network Lock Manager (NLM). The default is `false`. Use a Tundra
+controller with NLM serving support and an ArcticWolf image with
+[lock recovery](https://github.com/polrstorage/arcticwolf/pull/113).
+The legacy `arcticwolf:a3d078d` image lacks this support. Configure
+[`exporter.clients`](#arcticwolf-client-access) for the client nodes.
 
-**Do not enable locking on a live export.** With `enabled: true`, Tundra
-stops the exporter and clears its endpoint. After recording the source
-and state PVCs it reports `Ready=False` with reason `LockingUnsupported`.
-Set the field back to `false` to resume normal reconciliation.
+```yaml
+apiVersion: storage.polr.io/v1alpha1
+kind: NFSExport
+metadata:
+  name: shared
+  namespace: analytics
+spec:
+  source:
+    persistentVolumeClaim:
+      claimName: reports-data
+  exportPath: /reports
+  readOnly: false
+  locking:
+    enabled: true
+```
+
+Tundra opens TCP 4045 on the Service and uses its ClusterIP as the
+server identity for restart notifications. Mount that address with
+`nfsvers=3,tcp`. The static CSI example takes these options from the
+endpoint. Each Linux client node needs `rpcbind` and `rpc.statd` running.
+Preserve client addresses without SNAT and allow the exporter to reach TCP
+111 and the port registered by `rpc.statd` on each node. A ready exporter
+cannot verify these callbacks. A failed status monitor check can cause
+`ENOLCK` on the first lock.
+
+**Drain and unmount all clients before changing locking mode.** The
+exporter restarts. Wait for the current generation to become Ready, then
+recreate static CSI bindings and remount with the new options. Existing
+mounts keep their original locking behavior. On upgrade, previously staged
+exports with `enabled: true` can begin serving automatically.
 
 Choose one storage option under `spec.locking.state`.
 
@@ -242,9 +274,14 @@ Choose one storage option under `spec.locking.state`.
 
 The controller records `status.statePVCName` and `status.statePVCUID` even
 for pending claims. A StorageClass with `WaitForFirstConsumer` may leave the
-claim pending until a future exporter mounts it. If a pinned PVC disappears
+claim pending until the exporter Pod is scheduled. Both PVCs must be
+mountable on the same node. The exporter mounts recovery storage at
+`/var/lib/arcticwolf` outside the share, writable even for read-only
+exports. Persistent state alone does not guarantee cross-node recovery.
+
+If a pinned PVC disappears
 or its UID changes, Tundra reports `StatePVCLost` or `StatePVCReplaced` and
-refuses to start with empty recovery storage. Restore the original selection
+stops the exporter to prevent use of empty recovery storage. Restore the original selection
 if you see `StatePVCChanged`.
 
 Disabling locking keeps the recorded identity. Deleting the NFSExport
@@ -443,7 +480,12 @@ artifact from GitHub Actions for NFSExport status, events, and Pod logs.
 | E20–E23 | Check CSI registration, bind the example PV/PVC, verify the original bytes in a Pod and reject writes on a read-only mount. |
 | E24–E26 | Write through a ReadWriteMany claim, check the data directly on the original PVC and share it between two Pods. |
 | E31 | Release the retained PV and verify the source PVC UID and both checksums after deleting the export. |
-| E34 | Verify state PVC creation and retention on k3s and kind with the source chart. Published chart verification skips this case. |
+| E34 | Bind a managed state PVC, disable locking, check Service ports and mount options, and verify PVC retention. |
+| E35 | Use an existing state PVC and verify that CSI clients exclude competing `flock` and `fcntl` locks until release. |
+
+E34 and E35 use the source chart. Published chart verification skips them
+for compatibility with older CRDs. The [standalone recovery test](ci/nlm/)
+exercises lock reclaim after an ArcticWolf restart independently of Tundra.
 
 ### Nightly NFS matrix
 
@@ -467,8 +509,8 @@ rolling k3s matrix.
 
 | Cluster | Kubernetes | Coverage |
 | --- | --- | --- |
-| Single-node k3s | N, N-1, N-2 | Controller tests with the matching envtest minor version, E01–E13, E20–E26, E31 and E34 |
-| kind with two workers | 1.37.0 | E14–E19 and E32–E33 on worker networks, E27–E30 with CSI consumer Pods and E34 |
+| Single-node k3s | N, N-1, N-2 | Controller tests with the matching envtest minor version, E01–E13, E20–E26, E31 and E34–E35 |
+| kind with two workers | 1.37.0 | E14–E19 and E32–E33 on worker networks, E27–E30 with CSI consumer Pods and E34–E35 |
 
 Each k3s job installs a cluster directly on its own GitHub-hosted Ubuntu VM.
 The multi-node job runs two kind workers on a separate VM. Both workers
