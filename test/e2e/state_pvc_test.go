@@ -3,9 +3,6 @@
 package e2e
 
 import (
-	"os"
-	"strings"
-
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -57,13 +54,6 @@ spec:
 
 	It("E35 excludes competing flock and fcntl locks through the static CSI volume", func() {
 		_, first := inspectClaim("lock-data", true)
-		second := first
-		if os.Getenv("TUNDRA_CLUSTER") == "kind" {
-			second = "tundra-worker2"
-			if first == second {
-				second = "tundra-worker"
-			}
-		}
 		create(`apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -91,27 +81,30 @@ spec:
 `)
 		export := readyExport("locked")
 		Expect(export.Status.StatePVCName).To(Equal("recovery"))
-		ip := export.Status.Endpoint.Server
-		pv := bindCSI(export, "shared", "ReadWriteMany")
-		Expect(kubectl("get", "pv/"+pv, "-o", "jsonpath={.spec.mountOptions[*]}")).To(Equal("nfsvers=3 tcp"))
-		kubectl("create", "configmap", "client", "--from-file=../../ci/nlm/locks.py")
-		template, err := os.ReadFile("../../ci/nlm/client.yaml")
-		Expect(err).NotTo(HaveOccurred())
-		for role, node := range map[string]string{"holder": first, "peer": second} {
-			create(strings.NewReplacer("CLIENT_NAME", role, "WORKER_NAME", node, "CLUSTER_IP", ip).Replace(string(template)))
-		}
-		kubectl("wait", "--for=condition=Ready", "pod/holder", "pod/peer", "--timeout=150s")
-		waitMarker := func(marker string) {
-			kubectl("exec", "holder", "--", "timeout", "90", "sh", "-c", "until test -e /tmp/"+marker+"; do sleep 1; done")
-		}
-		waitMarker("held")
-		kubectl("exec", "peer", "--", "python3", "/test/locks.py", "busy", "/data", ip)
-		kubectl("exec", "holder", "--", "touch", "/tmp/release")
-		waitMarker("released")
-		kubectl("exec", "peer", "--", "python3", "/test/locks.py", "free", "/data", ip)
-		kubectl("delete", "pod/holder", "pod/peer", "--timeout=90s")
-		releaseCSI("shared", pv)
+		exerciseCSILocks(export, first, false)
 		deleteExport(export)
 		Expect(kubectl("get", "pvc/recovery", "-o", "jsonpath={.metadata.uid}")).To(Equal(export.Status.StatePVCUID))
+	})
+
+	It("E36 reclaims both locks after replacing the exporter with its managed state PVC", func() {
+		_, first := inspectClaim("reclaim-data", true)
+		create(`apiVersion: storage.polr.io/v1alpha1
+kind: NFSExport
+metadata:
+  name: reclaim
+spec:
+  source:
+    persistentVolumeClaim:
+      claimName: reclaim-data
+  exportPath: /data
+  readOnly: false
+  locking:
+    enabled: true
+`)
+		export := readyExport("reclaim")
+		Expect(export.Status.StatePVCName).To(Equal("nfs-" + string(export.UID) + "-state"))
+		Expect(export.Status.StatePVCUID).NotTo(BeEmpty())
+		exerciseCSILocks(export, first, true)
+		deleteExport(export)
 	})
 })
