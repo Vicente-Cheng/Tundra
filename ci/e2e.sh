@@ -98,8 +98,12 @@ run_suite() {
 
 # Run CSI before the direct mounts because E13 uninstalls Tundra.
 ci/setup-nfs-csi.sh
-# Older published CRDs do not expose locking or state PVC identity.
-if [[ -z "${TUNDRA_RELEASE_CHART:-}" ]]; then
+# Only published 0.1.x and 0.2.x predate NLM. A missing locking field in a
+# newer chart must fail the tests, including on prerelease tags.
+version=$(helm show chart "$TUNDRA_CHART" | awk '/^version:/ {print $2}')
+if [[ -n "${TUNDRA_RELEASE_CHART:-}" && "$version" =~ ^0\.[12]\. ]]; then
+  echo "Skipping E34–E36 for pre-NLM chart $version"
+else
   ci/nlm/setup-clients.sh "$cluster"
   run_suite state-pvc
 fi

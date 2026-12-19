@@ -22,6 +22,11 @@ on:
       - ci/setup-nfs-csi.sh
       - test/e2e/csi_test.go
       - ci/e2e.sh
+      - ci/nlm/client.yaml
+      - ci/nlm/locks.py
+      - ci/nlm/setup-clients.sh
+      - test/e2e/state_pvc_test.go
+      - test/e2e/nlm_recovery_test.go
       - ci/nfs-csi-values.yaml
       - examples/nfs-csi/**
 
