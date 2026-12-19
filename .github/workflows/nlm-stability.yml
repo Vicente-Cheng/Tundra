@@ -21,15 +21,12 @@ permissions:
 
 jobs:
   recovery:
-    name: Two kernels / ${{ matrix.exporter }} / ${{ matrix.rounds }} restart(s)
+    name: Two kernels / ${{ matrix.exporter }} / ${{ matrix.rounds }} restarts
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - exporter: rc1
-            rounds: 1
-          - exporter: head
-            rounds: 10
+        exporter: [rc2, head]
+        rounds: [10]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -41,15 +38,15 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
-      - name: Fetch the published v0.3.0-rc1 chart
+      - name: Fetch the published v0.3.0-rc2 chart
         run: |
           ci/install-tool.sh helm
           echo "$PWD/bin" >> "$GITHUB_PATH"
-          curl -fsSL --retry 3 -o bin/rc1.tgz \
-            https://github.com/Vicente-Cheng/Tundra/releases/download/v0.3.0-rc1/tundra-0.3.0-rc1.tgz
-          echo "e6452237bca44914c1429f2f8c1c4b01ed6b76b7247c4603249bcd584a0160eb  bin/rc1.tgz" | sha256sum -c -
-          helm show values bin/rc1.tgz
-      - name: Pin the current ArcticWolf head for the stress test
+          curl -fsSL --retry 3 -o bin/rc2.tgz \
+            https://github.com/Vicente-Cheng/Tundra/releases/download/v0.3.0-rc2/tundra-0.3.0-rc2.tgz
+          echo "e1d4ccdc905b1cd33208726c7a6b75adf9076164d761de4a828c9dbc8ff4994d  bin/rc2.tgz" | sha256sum -c -
+          helm show values bin/rc2.tgz
+      - name: Pin the current ArcticWolf head for comparison
         if: matrix.exporter == 'head'
         run: |
           image=$(ci/exporter-image.sh)
@@ -60,7 +57,7 @@ jobs:
       - name: Check recovery with a remote CSI holder
         shell: bash
         env:
-          TUNDRA_RELEASE_CHART: ${{ github.workspace }}/bin/rc1.tgz
+          TUNDRA_RELEASE_CHART: ${{ github.workspace }}/bin/rc2.tgz
           TUNDRA_RECOVERY_ROUNDS: ${{ matrix.rounds }}
           TUNDRA_STORAGE_NODE: tundra-server
           TUNDRA_HOLDER_NODE: tundra-agent
@@ -68,7 +65,7 @@ jobs:
       - name: Report completed cycles
         if: always()
         run: |
-          echo '### v0.3.0-rc1 / 3s routing delay / ${{ matrix.exporter }} / ${{ matrix.rounds }} planned restart(s)' >> "$GITHUB_STEP_SUMMARY"
+          echo '### v0.3.0-rc2 / 3s routing delay / ${{ matrix.exporter }} / ${{ matrix.rounds }} planned restarts' >> "$GITHUB_STEP_SUMMARY"
           if [[ -f bin/recovery.log ]]; then
             grep -E 'Node .* boot ID|NLM cycle |NLM release verified|Locks: the grace period is over:|its lock is refused' bin/recovery.log \
               | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY" || true
