@@ -24,6 +24,15 @@ func exerciseCSILocks(export api.NFSExport, first string, restart bool) {
 			second = "tundra-worker"
 		}
 	}
+	rounds := 0
+	if restart {
+		rounds = 1
+	}
+	exerciseRecovery(export, first, second, rounds)
+}
+
+func exerciseRecovery(export api.NFSExport, first, second string, rounds int) {
+	GinkgoHelper()
 	ip := export.Status.Endpoint.Server
 	pv := bindCSI(export, "shared", "ReadWriteMany")
 	Expect(kubectl("get", "pv/"+pv, "-o", "jsonpath={.spec.mountOptions[*]}")).To(Equal("nfsvers=3 tcp"))
@@ -40,8 +49,8 @@ func exerciseCSILocks(export api.NFSExport, first string, restart bool) {
 	waitMarker("held")
 
 	var direct string
-	if restart {
-		if first == second {
+	if rounds > 0 {
+		if os.Getenv("TUNDRA_CLUSTER") != "kind" {
 			direct = mount(export)
 		} else {
 			direct = mountWorker(export, second)
@@ -55,17 +64,23 @@ func exerciseCSILocks(export api.NFSExport, first string, restart bool) {
 		}
 	}
 	probe("busy")
-	if restart {
-		clients := 1
-		if first != second {
-			clients = 2
-		}
+	holder := kubectl("get", "pod/holder", "-o", "jsonpath={.metadata.uid}")
+	clients := 1
+	if first != second {
+		clients = 2
+	}
+	for i := range rounds {
+		start := time.Now()
 		checkLockReclaim(export, clients)
+		Expect(kubectl("get", "pod/holder", "-o", "jsonpath={.metadata.uid}")).To(Equal(holder))
 		probe("busy")
+		GinkgoWriter.Printf("NLM cycle %d/%d passed in %s (both locks reclaimed and exclusive)\n",
+			i+1, rounds, time.Since(start).Round(time.Millisecond))
 	}
 	kubectl("exec", "holder", "--", "touch", "/tmp/release")
 	waitMarker("released")
 	probe("free")
+	GinkgoWriter.Println("NLM release verified by all probes")
 	if direct != "" {
 		command("", "sudo", "-n", "umount", direct)
 		Expect(os.Remove(direct)).To(Succeed())
@@ -98,7 +113,9 @@ func checkLockReclaim(export api.NFSExport, clients int) {
 	Expect(strings.Fields(replacement)).To(HaveLen(1))
 	Expect(replacement).NotTo(Equal(old))
 	Expect(exporterNode(export)).To(Equal(node))
-	GinkgoWriter.Printf("Exporter %s replaced by %s on %s\n", old, replacement, node)
+	ip := kubectl("get", replacement, "-o", "jsonpath={.status.podIP}")
+	GinkgoWriter.Printf("Exporter %s replaced by %s on %s (Pod IP %s, Service %s)\n",
+		old, replacement, node, ip, export.Status.Endpoint.Server)
 
 	current := readyExport(export.Name)
 	Expect(current.UID).To(Equal(export.UID))
@@ -108,13 +125,13 @@ func checkLockReclaim(export api.NFSExport, clients int) {
 	Expect(current.Status.StatePVCUID).To(Equal(export.Status.StatePVCUID))
 	Expect(current.Status.HandleKeyDigest).To(Equal(export.Status.HandleKeyDigest))
 
-	// On k3s the clients share one kernel lock table. Require server-side
-	// evidence and wait out grace so a temporary denial cannot pass the test.
+	// Wait out grace so a temporary denial cannot pass the test.
 	By("checking ArcticWolf's reclaim counts at the end of the grace period")
 	const prefix = "Locks: the grace period is over:"
-	var summary string
+	var summary, logs string
 	Eventually(func() string {
-		for _, line := range strings.Split(kubectl("logs", replacement, "-c", "arcticwolf"), "\n") {
+		logs = kubectl("logs", replacement, "-c", "arcticwolf")
+		for _, line := range strings.Split(logs, "\n") {
 			if _, counts, ok := strings.Cut(line, prefix); ok {
 				summary = strings.TrimSpace(counts)
 				return summary
@@ -122,6 +139,11 @@ func checkLockReclaim(export api.NFSExport, clients int) {
 		}
 		return ""
 	}, 60*time.Second, 2*time.Second).ShouldNot(BeEmpty())
+	for _, line := range strings.Split(logs, "\n") {
+		if strings.Contains(line, "locks::records") {
+			GinkgoWriter.Println(line)
+		}
+	}
 	GinkgoWriter.Println(prefix, summary)
 	Expect(summary).To(Equal(fmt.Sprintf("%d of %d recorded client(s) told, 2 reclaim(s) granted, 0 refused", clients, clients)))
 }
