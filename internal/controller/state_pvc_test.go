@@ -83,6 +83,7 @@ var _ = Describe("NLM recovery storage", func() {
 		Expect(reconcile()).To(Equal("Initializing"))
 		keyDigest := e.Status.HandleKeyDigest
 		var ip string
+		var slice *discovery.EndpointSlice
 		for _, enabled := range []bool{true, false, true} {
 			if e.Spec.Locking.Enabled != enabled {
 				e.Spec.Locking.Enabled = enabled
@@ -98,7 +99,7 @@ var _ = Describe("NLM recovery storage", func() {
 			if ip == "" {
 				ip = svc.Spec.ClusterIP
 				Expect(ip).NotTo(BeEmpty())
-				slice := &discovery.EndpointSlice{
+				slice = &discovery.EndpointSlice{
 					ObjectMeta:  metav1.ObjectMeta{Name: child.Name, Namespace: e.Namespace, Labels: map[string]string{discovery.LabelServiceName: child.Name}},
 					AddressType: discovery.AddressTypeIPv4,
 					Endpoints:   []discovery.Endpoint{{Addresses: []string{"10.1.1.3"}, Conditions: discovery.EndpointConditions{Ready: ptr.To(true)}}},
@@ -106,6 +107,7 @@ var _ = Describe("NLM recovery storage", func() {
 				Expect(k8sClient.Create(ctx, slice)).To(Succeed())
 			}
 			Expect(svc.Spec.ClusterIP).To(Equal(ip))
+			Expect(svc.Spec.PublishNotReadyAddresses).To(Equal(enabled))
 			config := cm.Data["config.toml"]
 			pod := d.Spec.Template.Spec
 			c := pod.Containers[0]
@@ -113,6 +115,9 @@ var _ = Describe("NLM recovery storage", func() {
 			Expect(pod.Volumes[0].PersistentVolumeClaim.ReadOnly).To(BeTrue())
 			options := []string{"nfsvers=3", "tcp"}
 			if enabled {
+				Expect(pod.InitContainers).To(HaveLen(1))
+				Expect(pod.InitContainers[0].Name).To(Equal("wait-for-routing"))
+				Expect(pod.InitContainers[0].VolumeMounts).To(BeEmpty())
 				Expect(svc.Spec.Ports).To(HaveLen(4))
 				Expect(svc.Spec.Ports[3].Port).To(Equal(int32(4045)))
 				Expect(config).To(ContainSubstring("nlm_port = 4045\nstate_dir = \"/var/lib/arcticwolf\"\n\n[locks]\nnotify_name = %q", ip))
@@ -122,6 +127,7 @@ var _ = Describe("NLM recovery storage", func() {
 				Expect(c.ReadinessProbe.TCPSocket.Port.IntValue()).To(Equal(4045))
 			} else {
 				options = append(options, "nolock")
+				Expect(pod.InitContainers).To(BeEmpty())
 				Expect(svc.Spec.Ports).To(HaveLen(3))
 				Expect(config).NotTo(MatchRegexp("nlm_port|state_dir|notify_name|locks"))
 				Expect(pod.Volumes).To(HaveLen(3))
@@ -131,6 +137,19 @@ var _ = Describe("NLM recovery storage", func() {
 			}
 			d.Status = app.DeploymentStatus{ObservedGeneration: d.Generation, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1}
 			Expect(k8sClient.Status().Update(ctx, &d)).To(Succeed())
+			if enabled {
+				conditions := &slice.Endpoints[0].Conditions
+				conditions.Serving = ptr.To(false)
+				Expect(k8sClient.Update(ctx, slice)).To(Succeed())
+				Expect(reconcile()).To(Equal("EndpointPending"))
+				conditions = &slice.Endpoints[0].Conditions
+				conditions.Serving = ptr.To(true)
+				conditions.Terminating = ptr.To(true)
+				Expect(k8sClient.Update(ctx, slice)).To(Succeed())
+				Expect(reconcile()).To(Equal("EndpointPending"))
+				slice.Endpoints[0].Conditions.Terminating = ptr.To(false)
+				Expect(k8sClient.Update(ctx, slice)).To(Succeed())
+			}
 			Expect(reconcile()).To(Equal("Available"))
 			Expect(e.Status.Endpoint.MountOptions).To(Equal(options))
 			Expect(e.Status.Endpoint.Server).To(Equal(ip))
