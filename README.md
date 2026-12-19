@@ -247,7 +247,17 @@ spec:
 ```
 
 Tundra opens TCP 4045 on the Service and uses its ClusterIP as the
-server identity for restart notifications. Mount that address with
+server identity for restart notifications. ArcticWolf sends those notices
+as soon as it starts listening. To let existing clients reclaim locks
+immediately, only locking-enabled Services publish Pod addresses before
+the readiness probes finish. An unprivileged init container runs
+`sleep 3` from the ArcticWolf image to allow the new Pod address to
+propagate before notifications. This delay cannot guarantee that every
+node has updated its routes. All Service ports can receive traffic during
+startup. Wait for the NFSExport to become Ready before mounting. Tundra
+checks the rollout and requires a serving, non-terminating endpoint.
+
+Mount the ClusterIP with
 `nfsvers=3,tcp`. The static CSI example takes these options from the
 endpoint. Each Linux client node needs `rpcbind` and `rpc.statd` running.
 Preserve client addresses without SNAT and allow the exporter to reach TCP
@@ -482,10 +492,28 @@ artifact from GitHub Actions for NFSExport status, events, and Pod logs.
 | E31 | Release the retained PV and verify the source PVC UID and both checksums after deleting the export. |
 | E34 | Bind a managed state PVC, disable locking, check Service ports and mount options, and verify PVC retention. |
 | E35 | Use an existing state PVC and verify that CSI clients exclude competing `flock` and `fcntl` locks until release. |
+| E36 | Verify NLM reclaim through CSI and a direct mount after replacing the exporter on the same node. |
 
-E34 and E35 use the source chart. Published chart verification skips them
-for compatibility with older CRDs. The [standalone recovery test](ci/nlm/)
-exercises lock reclaim after an ArcticWolf restart independently of Tundra.
+E34–E36 use the source chart. Published chart verification skips them
+for compatibility with older CRDs.
+
+#### Lock recovery after an exporter restart
+
+E36 keeps a CSI Pod's two file descriptors open across a Recreate rollout
+of the Tundra-managed exporter. The holder takes each lock once. A second
+CSI Pod and a direct Linux mount must see both locks as busy before the
+rollout and after the grace period, then acquire them after release.
+
+On k3s, the clients share a kernel lock table. To verify recovery on the
+server, the test reads the replacement Pod's ArcticWolf grace-period log.
+It requires all recorded clients to be notified (one on k3s, two on kind),
+two granted reclaims and zero refusals. The test also checks that the
+endpoint, source and state PVC identities, and signing key digest stay
+the same. This covers a planned restart on the same node. Node loss and
+storage migration remain untested.
+
+The [standalone recovery test](ci/nlm/) separately checks ArcticWolf
+metrics with a pinned image and no Tundra controller.
 
 ### Nightly NFS matrix
 
@@ -509,8 +537,8 @@ rolling k3s matrix.
 
 | Cluster | Kubernetes | Coverage |
 | --- | --- | --- |
-| Single-node k3s | N, N-1, N-2 | Controller tests with the matching envtest minor version, E01–E13, E20–E26, E31 and E34–E35 |
-| kind with two workers | 1.37.0 | E14–E19 and E32–E33 on worker networks, E27–E30 with CSI consumer Pods and E34–E35 |
+| Single-node k3s | N, N-1, N-2 | Controller tests with the matching envtest minor version, E01–E13, E20–E26, E31 and E34–E36 |
+| kind with two workers | 1.37.0 | E14–E19 and E32–E33 on worker networks, E27–E30 with CSI consumer Pods and E34–E36 |
 
 Each k3s job installs a cluster directly on its own GitHub-hosted Ubuntu VM.
 The multi-node job runs two kind workers on a separate VM. Both workers
