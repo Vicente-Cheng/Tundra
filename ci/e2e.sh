@@ -15,6 +15,10 @@ if [[ -n "${TUNDRA_RELEASE_CHART:-}" && ( "$cluster" != k3s || ! -f "$TUNDRA_REL
   echo "Release tests require k3s and a local chart archive" >&2
   exit 2
 fi
+if [[ -n "${TUNDRA_UPGRADE_FROM:-}" && ( "$cluster" != k3s || ! -f "$TUNDRA_UPGRADE_FROM" || -n "${TUNDRA_RELEASE_CHART:-}" ) ]]; then
+  echo "Upgrade tests require k3s, a baseline chart archive and a source build" >&2
+  exit 2
+fi
 sudo -n true
 mkdir -p bin
 export TUNDRA_MOUNT_ROOT
@@ -83,13 +87,20 @@ else
     docker save -o bin/controller.tar "$controller"
     sudo -n k3s ctr images import bin/controller.tar
   fi
-  helm package charts/tundra -d bin
-  version=$(helm show chart charts/tundra | awk '/^version:/ {print $2}')
-  export TUNDRA_CHART="$PWD/bin/tundra-$version.tgz"
-  overrides=(--set-string controller.image="$controller" --set-string exporter.image="$exporter"
-             --set-json 'exporter.clients=["*"]')
+  if [[ -n "${TUNDRA_UPGRADE_FROM:-}" ]]; then
+    # Stage the candidate with release defaults and the preloaded local image.
+    GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-Vicente-Cheng/Tundra}" GITHUB_SHA="$revision" \
+      ci/package-chart.sh 0.3.0-dev "$controller" "$exporter" bin
+    export TUNDRA_CHART="$PWD/bin/tundra-0.3.0-dev.tgz"
+  else
+    helm package charts/tundra -d bin
+    version=$(helm show chart charts/tundra | awk '/^version:/ {print $2}')
+    export TUNDRA_CHART="$PWD/bin/tundra-$version.tgz"
+    overrides=(--set-string controller.image="$controller" --set-string exporter.image="$exporter"
+               --set-json 'exporter.clients=["*"]')
+  fi
 fi
-helm install tundra "$TUNDRA_CHART" -n tundra-system --create-namespace \
+helm install tundra "${TUNDRA_UPGRADE_FROM:-$TUNDRA_CHART}" -n tundra-system --create-namespace \
   "${overrides[@]}" --atomic --wait --timeout 3m
 release_created=true
 run_suite() {
@@ -105,6 +116,9 @@ if [[ -n "${TUNDRA_RELEASE_CHART:-}" && "$version" =~ ^0\.[12]\. ]]; then
   echo "Skipping E34–E36 for pre-NLM chart $version"
 else
   ci/nlm/setup-clients.sh "$cluster"
+  if [[ -n "${TUNDRA_UPGRADE_FROM:-}" ]]; then
+    run_suite upgrade
+  fi
   run_suite state-pvc
 fi
 

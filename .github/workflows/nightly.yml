@@ -13,6 +13,8 @@ on:
       - ci/install-tool.sh
       - ci/exporter-image.sh
       - ci/e2e.sh
+      - ci/package-chart.sh
+      - charts/tundra/**
       - ci/nfs-csi-values.yaml
       - ci/nlm/client.yaml
       - ci/nlm/locks.py
@@ -83,6 +85,14 @@ jobs:
         run: |
           ci/install-tool.sh kind
           ci/setup-kind.sh
+      # The matrix lists k3s N first. Keep fresh installs on the other jobs.
+      - name: Fetch the pre-locking chart for the k3s N upgrade test
+        if: matrix.cluster == 'k3s' && strategy.job-index == 0
+        run: |
+          curl -fsSL --retry 3 -o bin/baseline.tgz \
+            https://github.com/Vicente-Cheng/Tundra/releases/download/v0.2.0-rc1/tundra-0.2.0-rc1.tgz
+          echo "60b63879814888b007bd91d7fab16f9f4c5ac720fff67746474c0fa60c4f1e46  bin/baseline.tgz" | sha256sum -c -
+          echo "TUNDRA_UPGRADE_FROM=$PWD/bin/baseline.tgz" >> "$GITHUB_ENV"
       - name: Verify the server version and run CSI and direct NFS tests
         env:
           EXPECTED_VERSION: ${{ matrix.version }}
