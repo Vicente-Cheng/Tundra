@@ -7,6 +7,11 @@ if [[ $(id -u) == 0 || $(id -u) == 65534 ]]; then
   exit 1
 fi
 cluster=${TUNDRA_CLUSTER:-k3s}
+if [[ -n "${TUNDRA_RECOVERY_ROUNDS:-}" ]]; then
+  : "${TUNDRA_STORAGE_NODE:?Set the storage node name}"
+  : "${TUNDRA_HOLDER_NODE:?Set the remote holder node name}"
+  : "${TUNDRA_RELEASE_CHART:?Set the published chart archive}"
+fi
 case "$cluster" in
   k3s|kind) ;;
   *) echo "Expected TUNDRA_CLUSTER=k3s or kind" >&2; exit 2 ;;
@@ -69,6 +74,11 @@ trap cleanup EXIT
 overrides=()
 if [[ -n "${TUNDRA_RELEASE_CHART:-}" ]]; then
   export TUNDRA_CHART="$TUNDRA_RELEASE_CHART"
+  if [[ -n "${TUNDRA_RECOVERY_ROUNDS:-}" && -n "${TUNDRA_EXPORTER_IMAGE:-}" ]]; then
+    exporter=$(ci/exporter-image.sh)
+    echo "$exporter" | tee "$logs/image.txt"
+    overrides=(--set-string exporter.image="$exporter")
+  fi
 else
   exporter=$(ci/exporter-image.sh)
   echo "$exporter" | tee "$logs/image.txt"
@@ -113,9 +123,17 @@ ci/setup-nfs-csi.sh
 # newer chart must fail the tests, including on prerelease tags.
 version=$(helm show chart "$TUNDRA_CHART" | awk '/^version:/ {print $2}')
 if [[ -n "${TUNDRA_RELEASE_CHART:-}" && "$version" =~ ^0\.[12]\. ]]; then
+  if [[ -n "${TUNDRA_RECOVERY_ROUNDS:-}" ]]; then
+    echo "E38 requires a locking-capable chart" >&2
+    exit 1
+  fi
   echo "Skipping E34–E36 for pre-NLM chart $version"
 else
   ci/nlm/setup-clients.sh "$cluster"
+  if [[ -n "${TUNDRA_RECOVERY_ROUNDS:-}" ]]; then
+    run_suite independent-kernels
+    exit 0
+  fi
   if [[ -n "${TUNDRA_UPGRADE_FROM:-}" ]]; then
     run_suite upgrade
   fi

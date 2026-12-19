@@ -1,0 +1,83 @@
+name: NLM stability
+
+on:
+  schedule:
+    - cron: '15 20 * * *' # 04:15 Asia/Taipei
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/nlm-stability.yml
+      - ci/recovery/**
+      - ci/e2e.sh
+      - ci/exporter-image.sh
+      - ci/nlm/**
+      - ci/nfs-csi-values.yaml
+      - ci/setup-*.sh
+      - examples/nfs-csi/**
+      - test/e2e/**
+
+permissions:
+  contents: read
+
+jobs:
+  recovery:
+    name: Two kernels / ${{ matrix.exporter }} / ${{ matrix.rounds }} restart(s)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - exporter: rc1
+            rounds: 1
+          - exporter: head
+            rounds: 10
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      KUBECONFIG: ${{ github.workspace }}/bin/kubeconfig
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - name: Fetch the published v0.3.0-rc1 chart
+        run: |
+          ci/install-tool.sh helm
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+          curl -fsSL --retry 3 -o bin/rc1.tgz \
+            https://github.com/Vicente-Cheng/Tundra/releases/download/v0.3.0-rc1/tundra-0.3.0-rc1.tgz
+          echo "e6452237bca44914c1429f2f8c1c4b01ed6b76b7247c4603249bcd584a0160eb  bin/rc1.tgz" | sha256sum -c -
+          helm show values bin/rc1.tgz
+      - name: Pin the current ArcticWolf head for the stress test
+        if: matrix.exporter == 'head'
+        run: |
+          image=$(ci/exporter-image.sh)
+          echo "TUNDRA_EXPORTER_IMAGE=$image" >> "$GITHUB_ENV"
+          echo "ArcticWolf image: $image" >> "$GITHUB_STEP_SUMMARY"
+      - name: Start k3s on the runner and an Ubuntu guest
+        run: ci/recovery/setup.sh
+      - name: Check recovery with a remote CSI holder
+        shell: bash
+        env:
+          TUNDRA_RELEASE_CHART: ${{ github.workspace }}/bin/rc1.tgz
+          TUNDRA_RECOVERY_ROUNDS: ${{ matrix.rounds }}
+          TUNDRA_STORAGE_NODE: tundra-server
+          TUNDRA_HOLDER_NODE: tundra-agent
+        run: ci/e2e.sh 2>&1 | tee bin/recovery.log
+      - name: Report completed cycles
+        if: always()
+        run: |
+          echo '### v0.3.0-rc1 / 3s routing delay / ${{ matrix.exporter }} / ${{ matrix.rounds }} planned restart(s)' >> "$GITHUB_STEP_SUMMARY"
+          if [[ -f bin/recovery.log ]]; then
+            grep -E 'Node .* boot ID|NLM cycle |NLM release verified|Locks: the grace period is over:|its lock is refused' bin/recovery.log \
+              | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY" || true
+          fi
+      - name: Save failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nlm-recovery-${{ matrix.exporter }}
+          path: bin/e2e-logs/
+          if-no-files-found: ignore
+          retention-days: 7
