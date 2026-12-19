@@ -42,10 +42,24 @@ cat > "$out/notes.md" <<NOTES
 ## Install Tundra
 
 \`\`\`sh
-helm upgrade --install tundra $target/tundra --version $version --namespace tundra-system --create-namespace --wait
+helm install tundra $target/tundra --version $version --namespace tundra-system --create-namespace --wait
 \`\`\`
 
 - Controller: \`$controller\`
 - ArcticWolf: \`$exporter\`
+
+## Upgrade an existing installation
+
+Review your custom image and client settings and the [upgrade guide](https://github.com/$GITHUB_REPOSITORY/blob/v$version/README.md#upgrade-or-uninstall).
+Helm leaves the installed CRD unchanged. Apply the new CRD before upgrading the controller.
+
+\`\`\`sh
+helm show crds $target/tundra --version $version | kubectl apply -f -
+helm upgrade tundra $target/tundra --version $version -n tundra-system --wait
+\`\`\`
+
+NFSv3 locking is opt-in for ClusterIP exports. Existing exports keep \`nolock\` by default.
+[Check client and storage requirements](https://github.com/$GITHUB_REPOSITORY/blob/v$version/README.md#nfsv3-locking) before enabling it.
+Drain and unmount clients before changing modes. Recreate static CSI bindings before remounting.
 NOTES
 cat "$out/notes.md" >> "$GITHUB_STEP_SUMMARY"
