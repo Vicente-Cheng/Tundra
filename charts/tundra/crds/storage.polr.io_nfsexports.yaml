@@ -54,8 +54,8 @@ spec:
                   rule: self == oldSelf
               locking:
                 default: {}
-                description: Locking is disabled by default. This controller does
-                  not yet serve NLM exports.
+                description: Locking enables NFSv3 NLM for ClusterIP exports. It is
+                  disabled by default.
                 properties:
                   enabled:
                     default: false

@@ -22,7 +22,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-const exportLabel = "storage.polr.io/export-uid"
+const (
+	exportLabel = "storage.polr.io/export-uid"
+	nlmPort     = 4045
+	stateDir    = "/var/lib/arcticwolf"
+)
+
+func lockingEnabled(e *api.NFSExport) bool {
+	return e.Spec.Locking != nil && e.Spec.Locking.Enabled
+}
 
 func resourceName(e *api.NFSExport) string { return "nfs-" + string(e.UID) }
 func childMeta(e *api.NFSExport) metav1.ObjectMeta {
@@ -59,11 +67,20 @@ func clientConfig(raw string) (string, error) {
 	return "clients = " + string(list) + "\n", nil
 }
 
-func exportConfig(e *api.NFSExport, clientList string) string {
+func exportConfig(e *api.NFSExport, clientList, clusterIP string) string {
+	var locks string
+	if lockingEnabled(e) {
+		locks = fmt.Sprintf(`nlm_port = %d
+state_dir = %q
+
+[locks]
+notify_name = %q
+`, nlmPort, stateDir, clusterIP)
+	}
 	return fmt.Sprintf(`[server]
 mount_port = 20048
 handle_key_file = "/run/secrets/arcticwolf/handle.key"
-
+%s
 [[exports]]
 name = %q
 uid = 1
@@ -71,7 +88,7 @@ backend = "local"
 path = "/srv/export"
 read_only = %t
 squash = %q
-%s`, e.Spec.ExportPath, ptr.Deref(e.Spec.ReadOnly, true), e.Spec.Squash, clientList)
+%s`, locks, e.Spec.ExportPath, ptr.Deref(e.Spec.ReadOnly, true), e.Spec.Squash, clientList)
 }
 
 func desiredDeployment(e *api.NFSExport, image, config string) *app.Deployment {
@@ -120,6 +137,21 @@ func desiredDeployment(e *api.NFSExport, image, config string) *app.Deployment {
 			},
 		},
 	}
+	if lockingEnabled(e) {
+		// Recovery records must be writable even for a read-only export.
+		pod.Spec.Volumes = append(pod.Spec.Volumes, v1.Volume{Name: "state", VolumeSource: v1.VolumeSource{
+			PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{ClaimName: e.Status.StatePVCName},
+		}})
+		c := &pod.Spec.Containers[0]
+		c.VolumeMounts = append(c.VolumeMounts, v1.VolumeMount{Name: "state", MountPath: stateDir})
+		c.StartupProbe = c.ReadinessProbe
+		c.StartupProbe.PeriodSeconds = 1
+		c.StartupProbe.FailureThreshold = 60
+		c.ReadinessProbe = &v1.Probe{
+			ProbeHandler:  v1.ProbeHandler{TCPSocket: &v1.TCPSocketAction{Port: intstr.FromInt(nlmPort)}},
+			PeriodSeconds: 1,
+		}
+	}
 	return &app.Deployment{
 		ObjectMeta: meta,
 		Spec: app.DeploymentSpec{
@@ -138,11 +170,14 @@ func desiredService(e *api.NFSExport) *v1.Service {
 		svc.Spec.Type = v1.ServiceTypeLoadBalancer
 		svc.Spec.LoadBalancerSourceRanges = e.Spec.Service.LoadBalancerSourceRanges
 	}
-	for _, p := range []struct {
-		name string
-		port int32
-	}{{"portmap", 111}, {"nfs", 2049}, {"mount", 20048}} {
-		svc.Spec.Ports = append(svc.Spec.Ports, v1.ServicePort{Name: p.name, Port: p.port, Protocol: v1.ProtocolTCP, TargetPort: intstr.FromInt32(p.port)})
+	addPort := func(name string, port int32) {
+		svc.Spec.Ports = append(svc.Spec.Ports, v1.ServicePort{Name: name, Port: port, Protocol: v1.ProtocolTCP, TargetPort: intstr.FromInt32(port)})
+	}
+	addPort("portmap", 111)
+	addPort("nfs", 2049)
+	addPort("mount", 20048)
+	if lockingEnabled(e) {
+		addPort("nlm", nlmPort)
 	}
 	return svc
 }
