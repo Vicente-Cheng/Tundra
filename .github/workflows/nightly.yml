@@ -14,6 +14,9 @@ on:
       - ci/exporter-image.sh
       - ci/e2e.sh
       - ci/nfs-csi-values.yaml
+      - ci/nlm/client.yaml
+      - ci/nlm/locks.py
+      - ci/nlm/setup-clients.sh
       - examples/nfs-csi/**
       - test/e2e/**
 
