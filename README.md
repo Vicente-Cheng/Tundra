@@ -15,14 +15,15 @@ per cluster. It watches all namespaces.
 ### Install a published chart
 
 Choose a version from [GitHub Releases](https://github.com/Vicente-Cheng/Tundra/releases).
-The examples use `0.1.0` as a placeholder. If there are no releases yet, use
-the source installation below. A published chart includes the CRD, RBAC and
+The examples use `0.3.0-rc1` as a placeholder. Substitute an available
+version. Use the [upgrade procedure](#upgrade-or-uninstall) for an existing
+installation. A published chart includes the CRD, RBAC and
 both tested images pinned by digest. Helm pulls it directly from GHCR.
 
 ```sh
 CHART=oci://ghcr.io/vicente-cheng/charts/tundra
-VERSION=0.1.0
-helm upgrade --install tundra "$CHART" --version "$VERSION" \
+VERSION=0.3.0-rc1
+helm install tundra "$CHART" --version "$VERSION" \
   --namespace tundra-system --create-namespace --wait --timeout 3m
 kubectl -n tundra-system get deployment tundra
 ```
@@ -179,19 +180,66 @@ the one you recorded.
 
 ## Upgrade or uninstall
 
-Helm installs the CRD on the first installation. When upgrading a published
-chart, set `CHART` and `VERSION` to the desired release as above. Review any
-schema changes before applying the CRD. Include any custom values you still
-need when upgrading.
+### Upgrade to a locking-capable release
+
+Helm installs CRDs on the first install and skips them on upgrade. Apply
+the CRD from the same chart version before upgrading the controller. An
+export created with v0.2 keeps `nfsvers=3,tcp,nolock` and needs no recovery
+storage until you explicitly enable locking. Review any staged requests
+with `locking.enabled: true` before upgrading a development build.
+
+Review custom values, especially client restrictions and old image
+overrides. Use the new chart's paired images. Avoid `--reuse-values`,
+which can carry forward older image defaults. If you supply a new values
+file, include every site-specific setting you need. The published client
+default `["*"]` allows all reachable clients using reserved ports.
 
 ```sh
-helm show crds "$CHART" --version "$VERSION" | kubectl apply --server-side -f -
+CHART=oci://ghcr.io/vicente-cheng/charts/tundra
+VERSION=0.3.0-rc1  # Replace with the target release
+helm get values tundra -n tundra-system
+kubectl get nfsexports -A
+helm show crds "$CHART" --version "$VERSION" | kubectl apply -f -
+kubectl explain nfsexport.spec.locking
 helm upgrade tundra "$CHART" --version "$VERSION" -n tundra-system --wait
+kubectl -n tundra-system rollout status deployment/tundra
+kubectl get nfsexports -A
 ```
 
-For a source installation, apply the CRD with
-`kubectl apply --server-side -f charts/tundra/crds/` and repeat the local
-chart installation with the desired image references.
+On the first `kubectl apply`, a warning about adding the missing
+last-applied annotation is expected for a Helm-installed CRD. For a
+source installation, use `kubectl apply -f charts/tundra/crds/` and
+repeat the local chart installation with the desired image references.
+If another tool manages your CRDs, update the schema through that tool.
+
+### Change locking mode or roll back
+
+Before changing modes, stop all writers and unmount every consumer.
+For CSI, [remove the static binding](examples/nfs-csi/README.md#cleanup-and-changes)
+while keeping the NFSExport and its source PVC. Check the
+[locking prerequisites](#nfsv3-locking) before enabling NLM.
+
+```sh
+NS=analytics
+EXPORT=reports
+kubectl -n "$NS" patch nfsexport "$EXPORT" --type=merge -p '{"spec":{"locking":{"enabled":true}}}'
+GEN=$(kubectl -n "$NS" get nfsexport "$EXPORT" -o jsonpath='{.metadata.generation}')
+kubectl -n "$NS" wait --for="jsonpath={.status.observedGeneration}=$GEN" "nfsexport/$EXPORT" --timeout=3m
+kubectl -n "$NS" wait --for=condition=Ready "nfsexport/$EXPORT" --timeout=3m
+kubectl -n "$NS" get nfsexport "$EXPORT" -o jsonpath='{.status.endpoint}{"\n"}{.status.statePVCName}{"\n"}'
+```
+
+Expect `nfsvers=3,tcp` and a state PVC name. Regenerate the CSI manifest
+or mount with the new options before restarting clients. To return to
+`nolock`, drain again, repeat the patch with `false` and verify that
+`nolock` returns. Tundra retains the state PVC.
+
+Before rolling back to a pre-NLM controller, disable locking on every
+export and keep clients drained until rollback completes. Helm rollback
+leaves the upgraded CRD in place. Keep the recovery claims and signing
+Secrets. Deleting the CRD deletes all NFSExport objects.
+
+### Uninstall
 
 Uninstalling the controller leaves the CRD, existing NFSExport resources, and
 exporters in place. To stop sharing the example PVC, first run
@@ -223,28 +271,16 @@ helm uninstall tundra -n tundra-system
 
 ### NFSv3 locking
 
-Set `spec.locking.enabled` to `true` on a ClusterIP export to use the
+Starting with the v0.3 release line, set `spec.locking.enabled` to `true`
+on a ClusterIP export to use the
 NFSv3 Network Lock Manager (NLM). The default is `false`. Use a Tundra
 controller with NLM serving support and an ArcticWolf image with
 [lock recovery](https://github.com/polrstorage/arcticwolf/pull/113).
 The legacy `arcticwolf:a3d078d` image lacks this support. Configure
 [`exporter.clients`](#arcticwolf-client-access) for the client nodes.
 
-```yaml
-apiVersion: storage.polr.io/v1alpha1
-kind: NFSExport
-metadata:
-  name: shared
-  namespace: analytics
-spec:
-  source:
-    persistentVolumeClaim:
-      claimName: reports-data
-  exportPath: /reports
-  readOnly: false
-  locking:
-    enabled: true
-```
+The [writable CSI example](examples/nfs-csi/README.md#writable-export-with-nfsv3-locking)
+uses a dedicated source PVC and requests managed recovery storage.
 
 Tundra opens TCP 4045 on the Service and uses its ClusterIP as the
 server identity for restart notifications. ArcticWolf sends those notices
@@ -429,7 +465,9 @@ chart version, Git revision, controller tag digest and ArcticWolf digest.
 For a new release, the ArcticWolf digest must match the pre-publication run.
 
 The job installs the verified OCI archive on a fresh k3s cluster with the
-chart's default images and runs the CSI and direct NFS suites. This catches
+chart's default images and runs the CSI and direct NFS suites. Starting
+with 0.3.0 prereleases, it also checks state storage, lock exclusion and
+reclaim after an exporter restart (E34–E36). This catches
 missing permissions for public pulls and failures in the published package. A failed check
 leaves the release and packages in place.
 
@@ -493,9 +531,11 @@ artifact from GitHub Actions for NFSExport status, events, and Pod logs.
 | E34 | Bind a managed state PVC, disable locking, check Service ports and mount options, and verify PVC retention. |
 | E35 | Use an existing state PVC and verify that CSI clients exclude competing `flock` and `fcntl` locks until release. |
 | E36 | Verify NLM reclaim through CSI and a direct mount after replacing the exporter on the same node. |
+| E37 | Upgrade a v0.2.0-rc1 export with an open file, verify the original nolock endpoint, then enable and disable locking. |
 
-E34–E36 use the source chart. Published chart verification skips them
-for compatibility with older CRDs.
+E34–E36 run against the source chart and published charts from 0.3.0
+prereleases onward. Published 0.1.x and 0.2.x charts retain the original
+21 k3s tests.
 
 #### Lock recovery after an exporter restart
 
@@ -539,6 +579,11 @@ rolling k3s matrix.
 | --- | --- | --- |
 | Single-node k3s | N, N-1, N-2 | Controller tests with the matching envtest minor version, E01–E13, E20–E26, E31 and E34–E36 |
 | kind with two workers | 1.37.0 | E14–E19 and E32–E33 on worker networks, E27–E30 with CSI consumer Pods and E34–E36 |
+
+The newest k3s job also runs E37. It checks the SHA-256 of the published
+v0.2.0-rc1 archive, installs that version, and upgrades to a local
+`0.3.0-dev` chart with the preloaded controller and resolved ArcticWolf
+image. The other jobs exercise fresh installs. No candidate is published.
 
 Each k3s job installs a cluster directly on its own GitHub-hosted Ubuntu VM.
 The multi-node job runs two kind workers on a separate VM. Both workers
