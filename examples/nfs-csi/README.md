@@ -25,6 +25,10 @@ kubectl get csinode -o custom-columns='NODE:.metadata.name,DRIVERS:.spec.drivers
 
 Each consumer node needs the driver registered, NFSv3 kernel support and
 connectivity to the Service on TCP ports 111, 20048 and 2049.
+For [NFSv3 locking](../../README.md#nfsv3-locking), also allow TCP 4045
+and configure `rpcbind`, `rpc.statd` and callback access on each node.
+The renderer copies `nfsvers=3,tcp` from the endpoint for these exports.
+The default configuration adds `nolock`.
 
 ## Bind a consumer claim
 
@@ -72,5 +76,5 @@ kubectl delete pv "$PV"
 ```
 
 The static PV is a snapshot of the endpoint and access settings. If the
-Service address, export identity or access mode changes, drain the clients,
+Service address, export identity, locking mode or access mode changes, drain the clients,
 remove the old binding and render a fresh manifest before remounting.
