@@ -138,6 +138,16 @@ func desiredDeployment(e *api.NFSExport, image, config string) *app.Deployment {
 		},
 	}
 	if lockingEnabled(e) {
+		// Let the EndpointSlice controller and node proxies route the new
+		// Pod IP before ArcticWolf sends its one-shot restart notices.
+		pod.Spec.InitContainers = []v1.Container{{
+			Name: "wait-for-routing", Image: image, Command: []string{"sleep", "3"},
+			SecurityContext: &v1.SecurityContext{
+				RunAsNonRoot: ptr.To(true), RunAsUser: ptr.To(int64(65534)),
+				AllowPrivilegeEscalation: ptr.To(false),
+				Capabilities:             &v1.Capabilities{Drop: []v1.Capability{"ALL"}},
+			},
+		}}
 		// Recovery records must be writable even for a read-only export.
 		pod.Spec.Volumes = append(pod.Spec.Volumes, v1.Volume{Name: "state", VolumeSource: v1.VolumeSource{
 			PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{ClaimName: e.Status.StatePVCName},
@@ -177,6 +187,9 @@ func desiredService(e *api.NFSExport) *v1.Service {
 	addPort("nfs", 2049)
 	addPort("mount", 20048)
 	if lockingEnabled(e) {
+		// ArcticWolf notifies clients as soon as it listens. Route their
+		// immediate reclaims without waiting for the Pod probes to finish.
+		svc.Spec.PublishNotReadyAddresses = true
 		addPort("nlm", nlmPort)
 	}
 	return svc

@@ -144,6 +144,11 @@ func (r *NFSExportReconciler) sync(ctx context.Context, e *api.NFSExport) (*api.
 	ready := false
 	for _, slice := range slices.Items {
 		for _, ep := range slice.Endpoints {
+			// Early publication forces Ready even on starting and terminating
+			// Pods. Serving still reflects the actual Pod readiness probe.
+			if svc.Spec.PublishNotReadyAddresses && (!ptr.Deref(ep.Conditions.Serving, false) || ptr.Deref(ep.Conditions.Terminating, false)) {
+				continue
+			}
 			if len(ep.Addresses) > 0 && ptr.Deref(ep.Conditions.Ready, false) {
 				ready = true
 			}
