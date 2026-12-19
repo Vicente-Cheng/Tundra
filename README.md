@@ -532,6 +532,7 @@ artifact from GitHub Actions for NFSExport status, events, and Pod logs.
 | E35 | Use an existing state PVC and verify that CSI clients exclude competing `flock` and `fcntl` locks until release. |
 | E36 | Verify NLM reclaim through CSI and a direct mount after replacing the exporter on the same node. |
 | E37 | Upgrade a v0.2.0-rc1 export with an open file, verify the original nolock endpoint, then enable and disable locking. |
+| E38 | Verify remote CSI lock recovery across exporter replacements on two independent Linux kernels. |
 
 E34–E36 run against the source chart and published charts from 0.3.0
 prereleases onward. Published 0.1.x and 0.2.x charts retain the original
@@ -554,6 +555,44 @@ storage migration remain untested.
 
 The [standalone recovery test](ci/nlm/) separately checks ArcticWolf
 metrics with a pinned image and no Tundra controller.
+
+#### Independent kernel recovery
+
+[NLM stability](.github/workflows/nlm-stability.yml) runs E38 daily at
+04:15 Taipei time, on manual dispatch and on changes to its test inputs.
+Both jobs use the published v0.3.0-rc1 chart and controller. The baseline
+checks one full restart and release with the original exporter. The stress
+job overrides only the exporter with the resolved ArcticWolf head digest
+and checks ten consecutive replacements with one holder.
+
+The runner hosts the exporter and both probes. An Ubuntu VM holds the locks across a private
+TAP link. Each node has its own kernel and rpc.statd. E38 checks the boot
+IDs, early endpoint publication and the three-second init delay. Each
+replacement must notify two clients, grant both reclaims, refuse none
+and exclude both probes after grace. Both probes must succeed after release.
+A failed cycle stops the run. Setup failures provide no recovery evidence.
+
+**Known RC1 limitation.** ArcticWolf can record up to four server addresses
+per client. With a stable ClusterIP, rotating exporter Pod IPs can still fill
+that record. On a fifth distinct address the server can refuse both reclaims
+even when all clients received notifications. Treat this as a recovery
+failure. Do not clear the state PVC or rely on a longer startup delay.
+
+To repeat E38 on two disposable Linux machines, use a fresh k3s cluster
+with local-path storage, routable node IPs and NFS client support. Start
+rpcbind and rpc-statd on both machines. From the storage node, follow the
+k3s test prerequisites above and run the following with node names matching
+their Kubernetes hostname labels. The script installs Tundra and the CSI
+driver. Discard the cluster after testing.
+
+```bash
+TUNDRA_STORAGE_NODE=storage TUNDRA_HOLDER_NODE=client TUNDRA_RECOVERY_ROUNDS=10 \
+  TUNDRA_RELEASE_CHART="$PWD/tundra-0.3.0-rc1.tgz" ci/e2e.sh
+```
+
+This reproduces repeated restarts with the original archive. Set
+`TUNDRA_EXPORTER_IMAGE` to the digest reference from `ci/exporter-image.sh`
+to test head with the same controller.
 
 ### Nightly NFS matrix
 
