@@ -117,9 +117,12 @@ func (r *NFSExportReconciler) reconcileStatePVC(ctx context.Context, e *api.NFSE
 		}
 	}
 
-	// Pending is valid for WaitForFirstConsumer. Pin the claim before a
-	// future exporter can mount it, without waiting for a Pod to bind it.
-	e.Status.StatePVCName = name
-	e.Status.StatePVCUID = string(claim.UID)
-	return "LockingUnsupported", "State PVC recorded. This controller does not yet support NFSv3 locking", nil
+	// Persist the identity before mounting. WaitForFirstConsumer claims
+	// need the exporter Pod to schedule before they can bind.
+	if e.Status.StatePVCUID == "" {
+		e.Status.StatePVCName = name
+		e.Status.StatePVCUID = string(claim.UID)
+		return "Initializing", "Recording state PVC identity", nil
+	}
+	return "", "", nil
 }

@@ -71,7 +71,7 @@ type NFSExportSpec struct {
 	// +kubebuilder:validation:Enum=root;all
 	Squash  string        `json:"squash,omitempty"`
 	Service ExportService `json:"service,omitempty"`
-	// Locking is disabled by default. This controller does not yet serve NLM exports.
+	// Locking enables NFSv3 NLM for ClusterIP exports. It is disabled by default.
 	// +kubebuilder:default={}
 	Locking *ExportLocking `json:"locking,omitempty"`
 }

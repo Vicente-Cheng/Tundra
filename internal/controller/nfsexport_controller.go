@@ -92,20 +92,18 @@ func (r *NFSExportReconciler) sync(ctx context.Context, e *api.NFSExport) (*api.
 	if pvc.Spec.VolumeMode != nil && *pvc.Spec.VolumeMode == core.PersistentVolumeBlock {
 		return nil, "UnsupportedVolumeMode", "ArcticWolf requires a filesystem PVC", r.stop(ctx, e)
 	}
-	// Never advertise a nolock export as satisfying a request for NLM.
-	locking := e.Spec.Locking != nil && e.Spec.Locking.Enabled
-	if locking {
-		if err := r.stop(ctx, e); err != nil {
-			return nil, "", "", err
-		}
-	}
 	if e.Status.SourcePVCUID == "" {
 		e.Status.SourcePVCUID = string(pvc.UID)
 		return nil, "Initializing", "Recording source PVC identity", nil
 	}
-	if locking {
+	if lockingEnabled(e) {
 		reason, message, err := r.reconcileStatePVC(ctx, e)
-		return nil, reason, message, err
+		if err != nil {
+			return nil, "", "", err
+		}
+		if reason != "" {
+			return nil, reason, message, r.stop(ctx, e)
+		}
 	}
 	key, err := r.handleKey(ctx, e)
 	if err != nil {
@@ -119,16 +117,23 @@ func (r *NFSExportReconciler) sync(ctx context.Context, e *api.NFSExport) (*api.
 		return nil, "Initializing", "Recording signing key identity", nil
 	}
 
-	config := exportConfig(e, r.clientList)
-	cm := &core.ConfigMap{ObjectMeta: childMeta(e), Data: map[string]string{"config.toml": config}}
+	// NSM must identify the server by the address clients mount.
 	svc := desiredService(e)
+	if err := r.apply(ctx, e, svc); err != nil {
+		return nil, "", "", err
+	}
+	if lockingEnabled(e) && (svc.Spec.ClusterIP == "" || svc.Spec.ClusterIP == core.ClusterIPNone) {
+		return nil, "AddressPending", "Waiting for a ClusterIP for lock notifications", r.stop(ctx, e)
+	}
+	config := exportConfig(e, r.clientList, svc.Spec.ClusterIP)
+	cm := &core.ConfigMap{ObjectMeta: childMeta(e), Data: map[string]string{"config.toml": config}}
 	deploy := desiredDeployment(e, r.Image, config)
-	for _, obj := range []client.Object{cm, svc, deploy} {
+	for _, obj := range []client.Object{cm, deploy} {
 		if err := r.apply(ctx, e, obj); err != nil {
 			return nil, "", "", err
 		}
 	}
-	if deploy.Status.ObservedGeneration != deploy.Generation || deploy.Status.UpdatedReplicas != 1 || deploy.Status.ReadyReplicas != 1 || deploy.Status.Replicas != 1 {
+	if !deploy.DeletionTimestamp.IsZero() || deploy.Status.ObservedGeneration != deploy.Generation || deploy.Status.UpdatedReplicas != 1 || deploy.Status.ReadyReplicas != 1 || deploy.Status.Replicas != 1 {
 		msg, err := r.podMessage(ctx, e)
 		return nil, "ExporterPending", msg, err
 	}
@@ -163,7 +168,11 @@ func (r *NFSExportReconciler) sync(ctx context.Context, e *api.NFSExport) (*api.
 	if server == "" {
 		return nil, "AddressPending", "Waiting for a Service address", nil
 	}
-	return &api.Endpoint{Server: server, Share: e.Spec.ExportPath, MountOptions: []string{"nfsvers=3", "tcp", "nolock"}}, "Available", "Exporter and Service endpoint are ready", nil
+	options := []string{"nfsvers=3", "tcp"}
+	if !lockingEnabled(e) {
+		options = append(options, "nolock")
+	}
+	return &api.Endpoint{Server: server, Share: e.Spec.ExportPath, MountOptions: options}, "Available", "Exporter and Service endpoint are ready", nil
 }
 
 func (r *NFSExportReconciler) stop(ctx context.Context, e *api.NFSExport) error {
@@ -235,7 +244,7 @@ const claimIndex = "referencedPVC"
 func referencedPVCs(obj client.Object) []string {
 	e := obj.(*api.NFSExport)
 	names := []string{e.Spec.Source.PersistentVolumeClaim.ClaimName}
-	if e.Spec.Locking != nil && e.Spec.Locking.Enabled {
+	if lockingEnabled(e) {
 		names = append(names, statePVCName(e))
 	}
 	return names
