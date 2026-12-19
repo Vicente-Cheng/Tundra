@@ -56,12 +56,17 @@ func exerciseRecovery(export api.NFSExport, first, second string, rounds int) {
 			direct = mountWorker(export, second)
 		}
 	}
-	probe := func(want string) {
+	probe := func(want string) (csiTime, directTime time.Duration) {
 		GinkgoHelper()
+		start := time.Now()
 		GinkgoWriter.Println(kubectl("exec", "peer", "--", "python3", "/test/locks.py", want, "/data", ip))
+		csiTime = time.Since(start).Round(time.Millisecond)
 		if direct != "" {
+			start = time.Now()
 			GinkgoWriter.Println(command("", "sudo", "-n", "timeout", "90s", "python3", "../../ci/nlm/locks.py", want, direct, ip))
+			directTime = time.Since(start).Round(time.Millisecond)
 		}
+		return csiTime, directTime
 	}
 	probe("busy")
 	holder := kubectl("get", "pod/holder", "-o", "jsonpath={.metadata.uid}")
@@ -72,10 +77,13 @@ func exerciseRecovery(export api.NFSExport, first, second string, rounds int) {
 	for i := range rounds {
 		start := time.Now()
 		checkLockReclaim(export, clients)
+		reclaimed := time.Now()
 		Expect(kubectl("get", "pod/holder", "-o", "jsonpath={.metadata.uid}")).To(Equal(holder))
-		probe("busy")
-		GinkgoWriter.Printf("NLM cycle %d/%d passed in %s (both locks reclaimed and exclusive)\n",
-			i+1, rounds, time.Since(start).Round(time.Millisecond))
+		holderTime := time.Since(reclaimed).Round(time.Millisecond)
+		csiTime, directTime := probe("busy")
+		GinkgoWriter.Printf("NLM cycle %d/%d passed in %s (rollout+reclaim=%s holder=%s CSI=%s direct=%s)\n",
+			i+1, rounds, time.Since(start).Round(time.Millisecond),
+			reclaimed.Sub(start).Round(time.Millisecond), holderTime, csiTime, directTime)
 	}
 	kubectl("exec", "holder", "--", "touch", "/tmp/release")
 	waitMarker("released")
