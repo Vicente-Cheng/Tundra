@@ -15,14 +15,14 @@ per cluster. It watches all namespaces.
 ### Install a published chart
 
 Choose a version from [GitHub Releases](https://github.com/Vicente-Cheng/Tundra/releases).
-The examples use `0.3.0-rc1` as a placeholder. Substitute an available
+The examples use `0.3.0-rc2` as a placeholder. Substitute an available
 version. Use the [upgrade procedure](#upgrade-or-uninstall) for an existing
 installation. A published chart includes the CRD, RBAC and
 both tested images pinned by digest. Helm pulls it directly from GHCR.
 
 ```sh
 CHART=oci://ghcr.io/vicente-cheng/charts/tundra
-VERSION=0.3.0-rc1
+VERSION=0.3.0-rc2
 helm install tundra "$CHART" --version "$VERSION" \
   --namespace tundra-system --create-namespace --wait --timeout 3m
 kubectl -n tundra-system get deployment tundra
@@ -196,7 +196,7 @@ default `["*"]` allows all reachable clients using reserved ports.
 
 ```sh
 CHART=oci://ghcr.io/vicente-cheng/charts/tundra
-VERSION=0.3.0-rc1  # Replace with the target release
+VERSION=0.3.0-rc2  # Replace with the target release
 helm get values tundra -n tundra-system
 kubectl get nfsexports -A
 helm show crds "$CHART" --version "$VERSION" | kubectl apply -f -
@@ -357,8 +357,8 @@ in place. Changing this setting rolls out the exporters.
 
 The source chart defaults to `[]` for the legacy `a3d078d` image, which
 rejects the new field. An empty list omits the field. Never use an empty
-list to deny access. Keep older releases such as RC2 paired with their
-pinned exporter.
+list to deny access. Keep older releases such as v0.1.0-rc2 paired with
+their pinned exporter.
 
 ### Readiness and recovery
 
@@ -560,23 +560,25 @@ metrics with a pinned image and no Tundra controller.
 
 [NLM stability](.github/workflows/nlm-stability.yml) runs E38 daily at
 04:15 Taipei time, on manual dispatch and on changes to its test inputs.
-Both jobs use the published v0.3.0-rc1 chart and controller. The baseline
-checks one full restart and release with the original exporter. The stress
-job overrides only the exporter with the resolved ArcticWolf head digest
-and checks ten consecutive replacements with one holder.
+Both jobs verify the published v0.3.0-rc2 archive against its pinned SHA-256
+checksum. The baseline uses the chart defaults. The comparison job overrides
+only the exporter with the resolved ArcticWolf head digest. Each job keeps
+one holder running through ten consecutive exporter replacements.
 
-The runner hosts the exporter and both probes. An Ubuntu VM holds the locks across a private
-TAP link. Each node has its own kernel and rpc.statd. E38 checks the boot
-IDs, early endpoint publication and the three-second init delay. Each
-replacement must notify two clients, grant both reclaims, refuse none
-and exclude both probes after grace. Both probes must succeed after release.
-A failed cycle stops the run. Setup failures provide no recovery evidence.
+The runner hosts the exporter and both probes. An Ubuntu VM holds the locks
+across a private TAP link. Each node has its own kernel and rpc.statd.
+E38 checks the boot IDs, early endpoint publication and the three-second
+init delay. Each replacement must notify two clients, grant both reclaims,
+refuse none and exclude both probes after grace. Both probes must succeed
+after release. A failed cycle stops the run. Setup failures provide no
+recovery evidence.
 
-**Known RC1 limitation.** ArcticWolf can record up to four server addresses
-per client. With a stable ClusterIP, rotating exporter Pod IPs can still fill
-that record. On a fifth distinct address the server can refuse both reclaims
-even when all clients received notifications. Treat this as a recovery
-failure. Do not clear the state PVC or rely on a longer startup delay.
+Ten replacements exercise Pod IP rotation beyond the four addresses that
+ArcticWolf can record per client. RC2 includes the
+[stale address fix](https://github.com/polrstorage/arcticwolf/pull/121).
+The job summary reports time spent on rollout and reclaim checks, holder
+identity verification, the CSI probe and the direct mount probe. The total
+includes test overhead and cannot be used to measure NFS downtime.
 
 To repeat E38 on two disposable Linux machines, use a fresh k3s cluster
 with local-path storage, routable node IPs and NFS client support. Start
@@ -586,13 +588,14 @@ their Kubernetes hostname labels. The script installs Tundra and the CSI
 driver. Discard the cluster after testing.
 
 ```bash
+helm pull oci://ghcr.io/vicente-cheng/charts/tundra --version 0.3.0-rc2
+unset TUNDRA_EXPORTER_IMAGE
 TUNDRA_STORAGE_NODE=storage TUNDRA_HOLDER_NODE=client TUNDRA_RECOVERY_ROUNDS=10 \
-  TUNDRA_RELEASE_CHART="$PWD/tundra-0.3.0-rc1.tgz" ci/e2e.sh
+  TUNDRA_RELEASE_CHART="$PWD/tundra-0.3.0-rc2.tgz" ci/e2e.sh
 ```
 
-This reproduces repeated restarts with the original archive. Set
-`TUNDRA_EXPORTER_IMAGE` to the digest reference from `ci/exporter-image.sh`
-to test head with the same controller.
+To test head with the same controller, add
+`export TUNDRA_EXPORTER_IMAGE="$(ci/exporter-image.sh)"` after the `unset` line.
 
 ### Nightly NFS matrix
 
