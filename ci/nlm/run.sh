@@ -6,27 +6,16 @@ cd "$(dirname "$0")"
 ns=tundra-nlm
 k() { kubectl -n "$ns" "$@"; }
 
-case "${TUNDRA_CLUSTER:?}" in
+./setup-clients.sh "${TUNDRA_CLUSTER:?}"
+case "$TUNDRA_CLUSTER" in
   kind)
     first=tundra-worker
     second=tundra-worker2
-    # Each worker needs its own status monitor in the same network
-    # namespace as the hostNetwork CSI plugin.
-    for worker in "$first" "$second"; do
-      docker exec "$worker" sh -ec '
-        apt-get -o Acquire::Retries=3 update -qq
-        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nfs-common
-        systemctl start rpcbind rpc-statd
-        rpcinfo -t 127.0.0.1 100024 1
-      '
-    done
     pid=$(docker inspect --format '{{.State.Pid}}' "$second")
     net=(nsenter --target "$pid" --net --)
     clients=2
     ;;
   k3s)
-    sudo systemctl start rpcbind rpc-statd
-    rpcinfo -t 127.0.0.1 100024 1
     first=$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')
     second=$first
     net=()
