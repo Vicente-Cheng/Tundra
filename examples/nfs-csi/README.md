@@ -62,6 +62,37 @@ Pod and ensure the client UID can write. Preserve root squash. The PV sets
 consumer if ownership must remain unchanged. With `nolock`, clients on
 different nodes cannot coordinate writes using file locks.
 
+## Writable export with NFSv3 locking
+
+Use this example with a locking-capable controller and a writable
+filesystem PVC named `shared-data` in `analytics`. Give the application
+UID write access first. Check the [node and callback requirements](../../README.md#nfsv3-locking)
+and make sure the default StorageClass can provision a 64Mi recovery PVC
+on the source node. Keep the source dedicated to this export.
+
+```sh
+NS=analytics
+kubectl -n "$NS" get pvc shared-data
+kubectl -n "$NS" create -f examples/nfs-csi/locking.yaml
+kubectl -n "$NS" wait --for=condition=Ready nfsexport/shared-files --timeout=3m
+kubectl -n "$NS" get nfsexport shared-files -o jsonpath='{.status.endpoint}{"\n"}{.status.statePVCName}{"\n"}'
+python3 examples/nfs-csi/render.py "$NS" shared-files shared-nfs > shared-nfs.yaml
+cat shared-nfs.yaml
+```
+
+Confirm `ReadWriteMany`, `nfsvers=3,tcp` without `nolock`, and a nonempty
+state PVC name before creating the binding. An older CRD may drop
+unknown fields. Upgrade the CRD and controller first if any check fails.
+
+```sh
+kubectl create -f shared-nfs.yaml
+kubectl -n "$NS" wait --for=jsonpath='{.status.phase}'=Bound pvc/shared-nfs --timeout=2m
+```
+
+Use `shared-nfs` in your workload. Keep the recovery PVC separate from
+the consumer claim. For cleanup below, substitute `shared-nfs` for
+`reports-nfs` and stop your own consumer Pods.
+
 ## Cleanup and changes
 
 Stop all consumers before removing the claim. The PV uses `Retain`.

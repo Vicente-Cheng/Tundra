@@ -87,21 +87,9 @@ spec:
 	})
 
 	It("E36 reclaims both locks after replacing the exporter with its managed state PVC", func() {
-		_, first := inspectClaim("reclaim-data", true)
-		create(`apiVersion: storage.polr.io/v1alpha1
-kind: NFSExport
-metadata:
-  name: reclaim
-spec:
-  source:
-    persistentVolumeClaim:
-      claimName: reclaim-data
-  exportPath: /data
-  readOnly: false
-  locking:
-    enabled: true
-`)
-		export := readyExport("reclaim")
+		_, first := inspectClaim("shared-data", true)
+		kubectl("create", "-f", "../../examples/nfs-csi/locking.yaml")
+		export := readyExport("shared-files")
 		Expect(export.Status.StatePVCName).To(Equal("nfs-" + string(export.UID) + "-state"))
 		Expect(export.Status.StatePVCUID).NotTo(BeEmpty())
 		exerciseCSILocks(export, first, true)

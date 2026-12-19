@@ -1,0 +1,12 @@
+apiVersion: storage.polr.io/v1alpha1
+kind: NFSExport
+metadata:
+  name: shared-files
+spec:
+  source:
+    persistentVolumeClaim:
+      claimName: shared-data
+  exportPath: /data
+  readOnly: false
+  locking:
+    enabled: true
