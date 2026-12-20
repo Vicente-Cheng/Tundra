@@ -1,0 +1,181 @@
+# Testing Tundra
+
+Run the commands in this guide from the repository root.
+
+## End-to-end NFS tests on Linux
+
+Use a fresh, disposable Ubuntu 24.04 amd64 VM with loop devices, ext4, and
+kernel NFSv3 client support. Run as a regular user with passwordless sudo.
+Install Docker, Go, Make, Git, Python 3 with PyYAML, and the Helm version
+used in CI. The setup script installs k3s and system packages and mounts a test disk. Discard
+the VM after testing.
+
+```sh
+ci/setup-k3s.sh
+PATH="$PWD/bin:$PATH" KUBECONFIG="$PWD/bin/kubeconfig" make test-e2e
+```
+
+On k3s and kind, the runner installs the upstream NFS CSI chart 4.13.6
+as a separate release using a verified archive and digest-pinned images. It runs the
+[static CSI example](../examples/nfs-csi/) before the direct mount tests
+because E13 uninstalls Tundra. The driver stays on the disposable VM.
+
+Each run resolves `ghcr.io/polrstorage/arcticwolf:head` once and records the
+digest in `bin/e2e-logs/image.txt`. All tests use that digest and a controller
+built from the current checkout. If a run fails, download the `e2e-nfs`
+artifact from GitHub Actions for NFSExport status, events, and Pod logs.
+
+| Tests | What they verify |
+| --- | --- |
+| E01–E04 | A Pod seeds the PVC. A Linux client mounts the share, verifies the checksum, and confirms that the read-only export rejects writes. |
+| E05–E08 | Access updates take effect, root and all squash map UIDs correctly, and two PVCs keep their data separate. |
+| E09–E10 | Direct I/O through the same open file descriptor succeeds after exporter and controller restarts. |
+| E11–E13 | Deleting an export removes its child resources and preserves the PVC UID and data. Uninstalling the chart preserves the CRD, the other export, and the source data. |
+| E20–E23 | Check CSI registration, bind the example PV/PVC, verify the original bytes in a Pod and reject writes on a read-only mount. |
+| E24–E26 | Write through a ReadWriteMany claim, check the data directly on the original PVC and share it between two Pods. |
+| E31 | Release the retained PV and verify the source PVC UID and both checksums after deleting the export. |
+| E34 | Bind a managed state PVC, disable locking, check Service ports and mount options, and verify PVC retention. |
+| E35 | Use an existing state PVC and verify that CSI clients exclude competing `flock` and `fcntl` locks until release. |
+| E36 | Verify NLM reclaim through CSI and a direct mount after replacing the exporter on the same node. |
+| E37 | Upgrade a v0.2.0-rc1 export with an open file, verify the original nolock endpoint, then enable and disable locking. |
+| E38 | Verify remote CSI lock recovery across exporter replacements on two independent Linux kernels. |
+
+E34–E36 run against the source chart and published charts from 0.3.0
+prereleases onward. Published 0.1.x and 0.2.x charts retain the original
+21 k3s tests.
+
+### Lock recovery after an exporter restart
+
+E36 keeps a CSI Pod's two file descriptors open across a Recreate rollout
+of the Tundra-managed exporter. The holder takes each lock once. A second
+CSI Pod and a direct Linux mount must see both locks as busy before the
+rollout and after the grace period, then acquire them after release.
+
+On k3s, the clients share a kernel lock table. To verify recovery on the
+server, the test reads the replacement Pod's ArcticWolf grace-period log.
+It requires all recorded clients to be notified (one on k3s, two on kind),
+two granted reclaims and zero refusals. The test also checks that the
+endpoint, source and state PVC identities, and signing key digest stay
+the same. This covers a planned restart on the same node. Node loss and
+storage migration remain untested.
+
+The [standalone recovery test](../ci/nlm/) separately checks ArcticWolf
+metrics with a pinned image and no Tundra controller.
+
+### Independent kernel recovery
+
+[NLM stability](../.github/workflows/nlm-stability.yml) runs E38 daily at
+04:15 Taipei time, on manual dispatch and on changes to its test inputs.
+Both jobs verify the published v0.3.0-rc2 archive against its pinned SHA-256
+checksum. The baseline uses the chart defaults. The comparison job overrides
+only the exporter with the resolved ArcticWolf head digest. Each job keeps
+one holder running through ten consecutive exporter replacements.
+
+The runner hosts the exporter and both probes. An Ubuntu VM holds the locks
+across a private TAP link. Each node has its own kernel and rpc.statd.
+E38 checks the boot IDs, early endpoint publication and the three-second
+init delay. Each replacement must notify two clients, grant both reclaims,
+refuse none and exclude both probes after grace. Both probes must succeed
+after release. A failed cycle stops the run. Setup failures provide no
+recovery evidence.
+
+Ten replacements exercise Pod IP rotation beyond the four addresses that
+ArcticWolf can record per client. RC2 includes the
+[stale address fix](https://github.com/polrstorage/arcticwolf/pull/121).
+The job summary reports time spent on rollout and reclaim checks, holder
+identity verification, the CSI probe and the direct mount probe. The total
+includes test overhead and cannot be used to measure NFS downtime.
+
+To repeat E38 on two disposable Linux machines, use a fresh k3s cluster
+with local-path storage, routable node IPs and NFS client support. Start
+rpcbind and rpc-statd on both machines. From the storage node, follow the
+k3s test prerequisites above and run the following with node names matching
+their Kubernetes hostname labels. The script installs Tundra and the CSI
+driver. Discard the cluster after testing.
+
+```bash
+helm pull oci://ghcr.io/vicente-cheng/charts/tundra --version 0.3.0-rc2
+unset TUNDRA_EXPORTER_IMAGE
+TUNDRA_STORAGE_NODE=storage TUNDRA_HOLDER_NODE=client TUNDRA_RECOVERY_ROUNDS=10 \
+  TUNDRA_RELEASE_CHART="$PWD/tundra-0.3.0-rc2.tgz" ci/e2e.sh
+```
+
+To test head with the same controller, add
+`export TUNDRA_EXPORTER_IMAGE="$(ci/exporter-image.sh)"` after the `unset` line.
+
+## Nightly NFS matrix
+
+[Nightly NFS](../.github/workflows/nightly.yml) runs daily at 04:00 Taipei time
+(20:00 UTC), on manual dispatch, and on pull requests that change the workflow,
+cluster setup, or end-to-end tests. It resolves the ArcticWolf head tag once
+and uses the same digest across all four jobs. A failure in one job leaves
+the others running.
+
+The nightly k3s jobs track the [stable Kubernetes release](https://dl.k8s.io/release/stable.txt)
+(N) and the two preceding minor versions. Each run selects the latest stable
+patch from each [k3s channel](https://update.k3s.io/v1-release/channels) and
+uses the corresponding `1.<minor>.0` envtest assets. If the newest channel
+is not available yet, CI warns and uses the previous minor as N. Missing
+versions within the window fail the run. Run `python3 ci/kubernetes_matrix.py`
+to see the current selection. The workflow summary records the exact versions.
+
+The regular CI jobs use fixed Kubernetes 1.37 versions. The multi-node job
+uses the node image pinned by digest in `ci/kind-image` independently of the
+rolling k3s matrix.
+
+| Cluster | Kubernetes | Coverage |
+| --- | --- | --- |
+| Single-node k3s | N, N-1, N-2 | Controller tests with the matching envtest minor version, E01–E13, E20–E26, E31 and E34–E36 |
+| kind with two workers | 1.37.0 | E14–E19 and E32–E33 on worker networks, E27–E30 with CSI consumer Pods and E34–E36 |
+
+The newest k3s job also runs E37. It checks the SHA-256 of the published
+v0.2.0-rc1 archive, installs that version, and upgrades to a local
+`0.3.0-dev` chart with the preloaded controller and resolved ArcticWolf
+image. The other jobs exercise fresh installs. No candidate is published.
+
+Each k3s job installs a cluster directly on its own GitHub-hosted Ubuntu VM.
+The multi-node job runs two kind workers on a separate VM. Both workers
+share that VM's Linux kernel. Each worker has its own network namespace
+and ext4 storage directory. The runner uses `nsenter` to
+mount the Service through each worker's network. This exercises cross-node
+routing and PVC placement. For CSI tests, kubelet mounts one RWX claim
+into Pods scheduled on different workers. These tests check separate
+node plugins and network paths. They do not simulate independent host
+failures.
+
+| Tests | What they verify |
+| --- | --- |
+| E14–E15 | The exporter runs on the node that first mounted the RWO claim. Both workers can read the seeded data. |
+| E16 | Each client writes a separate 16 MiB file and verifies the peer's file by SHA-256. |
+| E17 | A client writes through one descriptor during exporter replacement. The other client checks the complete sequence after recovery. |
+| E18 | A Helm upgrade of the same chart changes the controller pull policy and rolls out the manager. A new export generation reconciles while the original file handle stays usable. |
+| E19 | Three more create/delete cycles clean up child resources and preserve the PVC UID and original data. |
+| E27–E28 | Two Pods on different workers share one static CSI claim, compare checksums and exchange a new file after exporter replacement. |
+| E29–E30 | A consumer moves to the other worker. After CSI node plugin replacement, a new Pod mounts the claim on the vacated worker and writes data visible to its peer. |
+
+To reproduce a job, use a fresh VM as described above. Copy the full image
+reference from the workflow summary or the job's `image.txt` artifact into
+`TUNDRA_EXPORTER_IMAGE` and export it. Leave it unset to resolve the latest
+head image. Install Helm with `ci/install-tool.sh helm`, then set the paths.
+
+```sh
+export PATH="$PWD/bin:$PATH"
+export KUBECONFIG="$PWD/bin/kubeconfig"
+```
+
+For a single-node run, select the k3s release and matching envtest minor.
+
+```sh
+make test ENVTEST_K8S_VERSION=1.37.0
+K3S_VERSION=v1.37.3+k3s1 ci/setup-k3s.sh
+make test-e2e
+```
+
+For a multi-node run, use a separate VM with Python 3, kubectl, nsenter,
+and Docker running in rootful mode.
+
+```sh
+ci/install-tool.sh kind
+ci/setup-kind.sh
+TUNDRA_CLUSTER=kind make test-e2e
+```
