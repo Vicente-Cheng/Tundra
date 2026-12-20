@@ -1,86 +1,140 @@
 # Tundra
 
-Tundra exports an existing Kubernetes PersistentVolumeClaim (PVC) over NFSv3.
-Create an `NFSExport` in the same namespace as the PVC. Tundra runs a dedicated
-[ArcticWolf](https://github.com/polrstorage/arcticwolf) Pod for each export,
-provides a stable Service address, and stores the file handle signing key in a
-Secret. Deleting the export leaves the PVC and its data intact.
+**Share your Kubernetes data without moving it.**
 
-## Install with Helm
+Tundra is a thin NFSv3 sharing layer for existing Kubernetes volumes.
+Keep your storage provider, StorageClass and PersistentVolumeClaim (PVC).
+Create an `NFSExport` to share the files already on that PVC.
 
-Use Helm 3.8 or later with OCI support, Linux amd64 nodes, and a kubeconfig
-that allows you to create CRDs and ClusterRoles. Install one controller release
-per cluster. It watches all namespaces.
-
-### Install a published chart
-
-Choose a version from [GitHub Releases](https://github.com/Vicente-Cheng/Tundra/releases).
-The examples use `0.3.0-rc2` as a placeholder. Substitute an available
-version. Use the [upgrade procedure](#upgrade-or-uninstall) for an existing
-installation. A published chart includes the CRD, RBAC and
-both tested images pinned by digest. Helm pulls it directly from GHCR.
-
-```sh
-CHART=oci://ghcr.io/vicente-cheng/charts/tundra
-VERSION=0.3.0-rc2
-helm install tundra "$CHART" --version "$VERSION" \
-  --namespace tundra-system --create-namespace --wait --timeout 3m
-kubectl -n tundra-system get deployment tundra
-```
-
-For a private chart, run `helm registry login ghcr.io` with a token that can
-read packages. The cluster also needs access to both container images.
-If you prefer to verify the archive locally, download `tundra-<version>.tgz`
-and `SHA256SUMS` from the same GitHub Release. Run `sha256sum -c SHA256SUMS`
-in the download directory and pass the verified file to Helm in place of
-`"$CHART" --version "$VERSION"`.
-
-For local builds, follow the [source installation guide](docs/installation.md#install-from-source).
+For example, a reporting job writes to a ReadWriteOnce volume on one node.
+Pods on other nodes can read the reports over NFS without attaching the
+source volume or copying the dataset. The original PVC stays ReadWriteOnce.
 
 ## Export an existing PVC
 
-Use a filesystem that supports Linux kernel file handles, such as ext4 or XFS.
-The namespace must allow the exporter to run as root with `DAC_READ_SEARCH`.
-If a Pod already mounts a ReadWriteOnce (RWO) volume, the exporter must run
-on the same node. For ReadWriteOncePod (RWOP), release the volume first.
+This `NFSExport` shares the contents of `reports-data` at `/reports` with
+read-only access and root squash. Save it as `reports.yaml` for the
+[quick start](#quick-start), changing `claimName` to match your PVC.
 
-Only grant permission to create exports to users you trust to share PVC data
-in that namespace.
+```yaml
+apiVersion: storage.polr.io/v1alpha1
+kind: NFSExport
+metadata:
+  name: reports
+spec:
+  source:
+    persistentVolumeClaim:
+      claimName: reports-data
+  exportPath: /reports
+  readOnly: true
+  squash: root
+  service:
+    type: ClusterIP
+```
+
+## How it works
+
+Your storage provider manages the volume. Tundra creates a dedicated
+[ArcticWolf](https://github.com/polrstorage/arcticwolf) server and a stable
+Service endpoint for each export. Deleting the export leaves the source
+PVC and data intact.
+
+**The NFS CSI driver is optional and installed separately.** The Tundra
+Helm chart does not include it. Linux clients can mount the share directly.
+For a Pod using CSI, the driver sets up the NFS mount on the client node.
+Tundra does not create the consumer PV or PVC.
+
+![Tundra manages the Service and ArcticWolf server. A Pod can use the separately installed NFS CSI driver to mount the share. A Linux client can mount it directly.](docs/images/tundra-flow.png)
+
+## Dependencies
+
+| Component | Required for | Who provides it |
+| --- | --- | --- |
+| Kubernetes cluster | All exports | Cluster administrator |
+| Existing filesystem PVC | All exports | You and your storage provider |
+| ArcticWolf server and Service | All exports | Tundra creates and manages both |
+| [NFS CSI driver](examples/nfs-csi/README.md#install-the-driver-once-per-cluster) | CSI mounts only | Cluster administrator installs it separately |
+| [Static PV and consumer PVC](examples/nfs-csi/README.md#bind-a-consumer-claim) | The CSI example | You create the PV and bind the PVC to it |
+
+## Quick start
+
+Use a trusted test cluster with Linux amd64 nodes, Helm 3.8 or later and
+`kubectl`. You need permission to install CRDs and ClusterRoles. Choose a
+PVC backed by a filesystem with Linux file handle support, such as ext4 or XFS.
+
+- The exporter runs as root with `DAC_READ_SEARCH`. Only grant export
+  permissions to users you trust to share data in that namespace.
+- If a Pod already mounts a ReadWriteOnce volume, the exporter must run on
+  the same node. Release a ReadWriteOncePod volume before exporting it.
+- The published chart allows all reachable clients using reserved source
+  ports by default. [Restrict client access](docs/exports.md#arcticwolf-client-access)
+  before sharing sensitive data.
+
+### Install with Helm
+
+Install once per cluster. This example uses the
+[v0.3.0-rc2 prerelease](https://github.com/Vicente-Cheng/Tundra/releases/tag/v0.3.0-rc2).
+For an existing installation, follow the [upgrade guide](docs/upgrade.md).
+
+```sh
+helm install tundra oci://ghcr.io/vicente-cheng/charts/tundra \
+  --version 0.3.0-rc2 --namespace tundra-system --create-namespace \
+  --wait --timeout 3m
+```
 
 ### Create the export
 
-Set `NS` and `CLAIM` to the namespace and name of a PVC that contains data.
-This example creates a read-only export named `reports` with root squash and
-a ClusterIP Service. The last command prints the mount endpoint.
+Set `NS` to the namespace of the source PVC. Check that the name `reports`
+is available for the [export](#export-an-existing-pvc) in that namespace.
 
 ```sh
 NS=analytics
-CLAIM=reports-data
-kubectl -n "$NS" get pvc "$CLAIM"
-sed "s/claimName: reports-data/claimName: $CLAIM/" config/samples/storage_v1alpha1_nfsexport.yaml |
-  kubectl -n "$NS" create -f -
+kubectl -n "$NS" create -f reports.yaml
 kubectl -n "$NS" wait --for=condition=Ready nfsexport/reports --timeout=3m
 kubectl -n "$NS" get nfsexport reports -o jsonpath='{.status.endpoint}{"\n"}'
 ```
 
-### Mount from a Kubernetes Pod
+Once the export is ready, the last command prints an endpoint like this
+one. The server address is the ClusterIP assigned by your cluster.
 
-Use the [static NFS CSI example](examples/nfs-csi/) to expose the existing
-data through a separate ReadOnlyMany or ReadWriteMany claim. Install the
-upstream driver independently. Tundra needs no extra PV permissions.
+```json
+{"server":"10.96.0.10","share":"/reports","mountOptions":["nfsvers=3","tcp","nolock"]}
+```
 
-### Mount the share
+If the export stays pending, [check the exporter and PVC](docs/exports.md#readiness-and-recovery).
 
-On a Linux client that can reach the ClusterIP, install `nfs-utils` or
-`nfs-common`. Replace the example IP with the `server` address from the
-previous command. The command below assumes the default locking mode.
-Use the options in `status.endpoint.mountOptions` for your export.
+### Read the files
+
+#### From a Pod using NFS CSI
+
+1. Check for the driver with `kubectl get csidriver nfs.csi.k8s.io`.
+   If it is absent, [install it once per cluster](examples/nfs-csi/README.md#install-the-driver-once-per-cluster).
+2. Follow the [static binding example](examples/nfs-csi/README.md#bind-a-consumer-claim)
+   to create a PersistentVolume (PV) for the export and bind a separate
+   consumer PVC named `reports-nfs` to it.
+3. Mount `reports-nfs` in your workload. The exporter continues to mount
+   the original `reports-data` PVC.
+
+#### From Linux without CSI
+
+Use a client that can reach the ClusterIP and has `nfs-utils` or
+`nfs-common` installed. Run these commands in the shell where you set
+`NS`. The listing should show the files on your PVC.
 
 ```sh
-SERVER='10.96.0.10'  # Replace with status.endpoint.server
+SERVER=$(kubectl -n "$NS" get nfsexport reports -o jsonpath='{.status.endpoint.server}')
 sudo mkdir -p /mnt/nfsexport-test
-sudo mount -t nfs -o ro,nfsvers=3,tcp,nolock "$SERVER:/reports" /mnt/nfsexport-test
-ls /mnt/nfsexport-test
+sudo mount -t nfs -o ro,nfsvers=3,tcp,nolock "${SERVER:?Missing server}:/reports" /mnt/nfsexport-test
+ls -la /mnt/nfsexport-test
+```
+
+### Stop sharing
+
+Unmount every client first. For CSI, [remove the consumer binding](examples/nfs-csi/README.md#cleanup-and-changes).
+For the Linux example, run `sudo umount /mnt/nfsexport-test`. Then delete the export.
+
+```sh
+kubectl -n "$NS" delete nfsexport reports
 ```
 
 ## NFSv3 locking
