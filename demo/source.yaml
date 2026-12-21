@@ -1,0 +1,32 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: reports-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 128Mi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: writer
+  labels:
+    demo: reports
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: tundra-worker
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  containers:
+    - name: writer
+      image: busybox:1.37.0@sha256:adfef5f4800c15bc6e1abf1ea2c6545cf9b4584b28d35014f5b9cd9569b17cdb
+      command: [sh, -ec, "echo 'Report 01  |  Ready for review' > /data/hello.txt && exec sleep 3600"]
+      volumeMounts:
+        - name: data
+          mountPath: /data
+  volumes:
+    - name: data
+      persistentVolumeClaim:
+        claimName: reports-data
