@@ -10,6 +10,16 @@ For example, a reporting job writes to a ReadWriteOnce volume on one node.
 Pods on other nodes can read the reports over NFS without attaching the
 source volume or copying the dataset. The original PVC stays ReadWriteOnce.
 
+[Watch the full demo](demo/tundra.mp4?raw=true) ·
+[Run it on two kind workers](demo/)
+
+<details>
+<summary>Preview the six steps</summary>
+
+![A writer saves a report on an existing PVC. After Tundra exports it, a reader on another node sees both the original report and a new one through the separately installed NFS CSI driver.](demo/preview.gif)
+
+</details>
+
 ## Export an existing PVC
 
 This `NFSExport` shares the contents of `reports-data` at `/reports` with
