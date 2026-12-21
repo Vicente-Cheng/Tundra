@@ -1,0 +1,24 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: reader
+  labels:
+    demo: reports
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: tundra-worker2
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  containers:
+    - name: reader
+      image: busybox:1.37.0@sha256:adfef5f4800c15bc6e1abf1ea2c6545cf9b4584b28d35014f5b9cd9569b17cdb
+      command: ["sleep", "3600"]
+      volumeMounts:
+        - name: reports
+          mountPath: /reports
+          readOnly: true
+  volumes:
+    - name: reports
+      persistentVolumeClaim:
+        claimName: reports-nfs
+        readOnly: true
