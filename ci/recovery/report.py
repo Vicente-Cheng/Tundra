@@ -5,6 +5,8 @@ import sys
 from pathlib import Path
 from statistics import median
 
+from transport import transport_report
+
 
 def measurements(record):
     io = record["io"]
@@ -23,9 +25,12 @@ def measurements(record):
                 yield f"{peer.upper()} {name} {phase}", probe["ops"][name][phase]
 
 
-def report(lines, planned):
+def report(lines, planned, trace=None):
+    baseline = {}
     cycles = {}
     for line in lines:
+        if "NLM baseline " in line:
+            baseline = json.loads(line.partition("NLM baseline ")[2])
         _, marker, payload = line.partition("NLM latency ")
         if marker:
             record = json.loads(payload)
@@ -49,9 +54,12 @@ def report(lines, planned):
             message = f"Timing of at least 30 s in cycle(s) {slow}. See the recovery log artifact."
             print(f"\n**{message}**")
             print(f"::warning::{message}", file=sys.stderr)
+    if trace is not None and cycles:
+        transport_report(baseline, cycles, trace)
     if set(cycles) != set(range(1, planned + 1)):
         raise ValueError("incomplete E38 timing series")
 
 
 if __name__ == "__main__":
-    report(Path(sys.argv[1]).read_text().splitlines(), int(sys.argv[2]))
+    trace = Path(sys.argv[3]).read_text().splitlines() if len(sys.argv) > 3 else None
+    report(Path(sys.argv[1]).read_text().splitlines(), int(sys.argv[2]), trace)
