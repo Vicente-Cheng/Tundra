@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -36,7 +37,12 @@ func exerciseRecovery(export api.NFSExport, first, second string, rounds int) {
 	ip := export.Status.Endpoint.Server
 	pv := bindCSI(export, "shared", "ReadWriteMany")
 	Expect(kubectl("get", "pv/"+pv, "-o", "jsonpath={.spec.mountOptions[*]}")).To(Equal("nfsvers=3 tcp"))
-	kubectl("create", "configmap", "client", "--from-file=../../ci/nlm/locks.py")
+	measureIO := os.Getenv("TUNDRA_RECOVERY_ROUNDS") != ""
+	config := []string{"create", "configmap", "client", "--from-file=../../ci/nlm/locks.py"}
+	if measureIO {
+		config = append(config, "--from-file=../../ci/recovery/io_probe.py")
+	}
+	kubectl(config...)
 	template, err := os.ReadFile("../../ci/nlm/client.yaml")
 	Expect(err).NotTo(HaveOccurred())
 	for role, node := range map[string]string{"holder": first, "peer": second} {
@@ -56,17 +62,15 @@ func exerciseRecovery(export api.NFSExport, first, second string, rounds int) {
 			direct = mountWorker(export, second)
 		}
 	}
-	probe := func(want string) (csiTime, directTime time.Duration) {
+	probe := func(want string) (csi, host probeResult) {
 		GinkgoHelper()
 		start := time.Now()
-		GinkgoWriter.Println(kubectl("exec", "peer", "--", "python3", "/test/locks.py", want, "/data", ip))
-		csiTime = time.Since(start).Round(time.Millisecond)
+		csi = recordProbe(start, kubectl("exec", "peer", "--", "python3", "/test/locks.py", want, "/data", ip))
 		if direct != "" {
 			start = time.Now()
-			GinkgoWriter.Println(command("", "sudo", "-n", "timeout", "90s", "python3", "../../ci/nlm/locks.py", want, direct, ip))
-			directTime = time.Since(start).Round(time.Millisecond)
+			host = recordProbe(start, command("", "sudo", "-n", "timeout", "90s", "python3", "../../ci/nlm/locks.py", want, direct, ip))
 		}
-		return csiTime, directTime
+		return csi, host
 	}
 	probe("busy")
 	holder := kubectl("get", "pod/holder", "-o", "jsonpath={.metadata.uid}")
@@ -74,16 +78,29 @@ func exerciseRecovery(export api.NFSExport, first, second string, rounds int) {
 	if first != second {
 		clients = 2
 	}
+	if measureIO {
+		// Exclude mount setup and the initial exclusion probes.
+		GinkgoWriter.Printf("NLM baseline %s\n", checkpoint(0))
+	}
 	for i := range rounds {
 		start := time.Now()
-		checkLockReclaim(export, clients)
+		ready, grace := checkLockReclaim(export, clients)
 		reclaimed := time.Now()
 		Expect(kubectl("get", "pod/holder", "-o", "jsonpath={.metadata.uid}")).To(Equal(holder))
 		holderTime := time.Since(reclaimed).Round(time.Millisecond)
-		csiTime, directTime := probe("busy")
+		csi, host := probe("busy")
+		if measureIO {
+			line, err := json.Marshal(map[string]any{
+				"cycle": i + 1, "ready": ready.Milliseconds(), "grace": grace.Milliseconds(),
+				"holder": holderTime.Milliseconds(), "io": checkpoint(i + 1),
+				"csi": csi, "direct": host,
+			})
+			Expect(err).NotTo(HaveOccurred())
+			GinkgoWriter.Printf("NLM latency %s\n", line)
+		}
 		GinkgoWriter.Printf("NLM cycle %d/%d passed in %s (rollout+reclaim=%s holder=%s CSI=%s direct=%s)\n",
 			i+1, rounds, time.Since(start).Round(time.Millisecond),
-			reclaimed.Sub(start).Round(time.Millisecond), holderTime, csiTime, directTime)
+			reclaimed.Sub(start).Round(time.Millisecond), holderTime, csi.elapsed(), host.elapsed())
 	}
 	kubectl("exec", "holder", "--", "touch", "/tmp/release")
 	waitMarker("released")
@@ -98,7 +115,35 @@ func exerciseRecovery(export api.NFSExport, first, second string, rounds int) {
 	releaseCSI("shared", pv)
 }
 
-func checkLockReclaim(export api.NFSExport, clients int) {
+// Checkpoint through the Pod's local filesystem. A stalled NFS operation
+// must finish before the next restart can begin.
+func checkpoint(cycle int) json.RawMessage {
+	GinkgoHelper()
+	return json.RawMessage(kubectl("exec", "holder", "--", "timeout", "165", "sh", "-ec",
+		`touch "/tmp/checkpoint-$1"
+		until test -s "/tmp/heartbeat-$1.json"; do sleep 0.1; done
+		cat "/tmp/heartbeat-$1.json"`, "sh", fmt.Sprint(cycle)))
+}
+
+type probeResult struct {
+	TotalMS    int64           `json:"total"`
+	Operations json.RawMessage `json:"ops"`
+}
+
+func (p probeResult) elapsed() time.Duration {
+	return time.Duration(p.TotalMS) * time.Millisecond
+}
+
+func recordProbe(start time.Time, output string) probeResult {
+	GinkgoHelper()
+	elapsed := time.Since(start).Round(time.Millisecond)
+	GinkgoWriter.Println(output)
+	_, timings, found := strings.Cut(output, "NLM probe ")
+	Expect(found).To(BeTrue())
+	return probeResult{elapsed.Milliseconds(), json.RawMessage(timings)}
+}
+
+func checkLockReclaim(export api.NFSExport, clients int) (ready, grace time.Duration) {
 	GinkgoHelper()
 	By("replacing the exporter while the CSI holder keeps both descriptors open")
 	name := "nfs-" + string(export.UID)
@@ -115,8 +160,10 @@ func checkLockReclaim(export api.NFSExport, clients int) {
 		GinkgoWriter.Println(command("", "sudo", "-n", "sh", "-c", "dmesg --time-format iso | grep -Ei 'lockd|nlm|nsm' | tail -60"))
 	}()
 	// Recreate waits for the original writer to exit before reusing its state.
+	restart := time.Now()
 	kubectl("rollout", "restart", "deployment/"+name)
 	kubectl("rollout", "status", "deployment/"+name, "--timeout=150s")
+	ready = time.Since(restart)
 	replacement := pod()
 	Expect(strings.Fields(replacement)).To(HaveLen(1))
 	Expect(replacement).NotTo(Equal(old))
@@ -147,6 +194,7 @@ func checkLockReclaim(export api.NFSExport, clients int) {
 		}
 		return ""
 	}, 60*time.Second, 2*time.Second).ShouldNot(BeEmpty())
+	grace = time.Since(restart)
 	for _, line := range strings.Split(logs, "\n") {
 		if strings.Contains(line, "locks::records") {
 			GinkgoWriter.Println(line)
@@ -154,4 +202,5 @@ func checkLockReclaim(export api.NFSExport, clients int) {
 	}
 	GinkgoWriter.Println(prefix, summary)
 	Expect(summary).To(Equal(fmt.Sprintf("%d of %d recorded client(s) told, 2 reclaim(s) granted, 0 refused", clients, clients)))
+	return ready, grace
 }
