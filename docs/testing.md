@@ -82,9 +82,38 @@ recovery evidence.
 Ten replacements exercise Pod IP rotation beyond the four addresses that
 ArcticWolf can record per client. RC2 includes the
 [stale address fix](https://github.com/polrstorage/arcticwolf/pull/121).
-The job summary reports time spent on rollout and reclaim checks, holder
-identity verification, the CSI probe and the direct mount probe. The total
-includes test overhead and cannot be used to measure NFS downtime.
+#### Reading the E38 timings
+
+While holding both locks, the remote CSI client writes an increasing
+sequence number to a separate open file, calls `fsync`, verifies the value
+with `pread` and sleeps for 200 ms. After both exclusion probes, the test
+requires a fresh verified transaction before starting another restart.
+A mismatch or a checkpoint timeout fails the test.
+
+The job summary shows the median, maximum and peak cycle for each phase
+in milliseconds. All intervals use monotonic clocks local to each machine.
+
+- **I/O gap** is the largest interval between verified transactions in a
+  cycle. It includes the sleep and scheduling delay. The write, fsync and
+  read rows show separate per-cycle maxima. Reads may hit the page cache.
+- **Rollout ready** and **Grace confirmed** both start at the restart
+  request. They end when the runner observes rollout completion and the
+  end-of-grace log with both reclaims granted, respectively. The latter
+  includes polling delay. Neither measures the exact lock grant time.
+- **Holder UID** times the Pod identity check. **CSI total** includes
+  `kubectl exec`. **Direct total** includes launching the host probe. Each
+  probe also times open, read, lock and close for each lock file. The direct
+  probe runs after the CSI probe.
+
+The recovery artifacts retain the full log and runner kernel diagnostics
+for seven days, including successful runs. Search for `NLM latency` for
+per-cycle JSON. Compare the holder's cumulative transport and RPC counters
+in `io.mountstats` to the preceding cycle or the initial `NLM baseline`.
+A phase taking at least 30 seconds produces a diagnostic warning.
+Missing cycles fail the report. The threshold is a triage aid.
+These observations cannot establish exact NFS downtime or node failover time.
+
+#### Reproducing E38
 
 To repeat E38 on two disposable Linux machines, use a fresh k3s cluster
 with local-path storage, routable node IPs and NFS client support. Start
