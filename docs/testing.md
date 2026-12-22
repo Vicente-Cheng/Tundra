@@ -113,6 +113,34 @@ A phase taking at least 30 seconds produces a diagnostic warning.
 Missing cycles fail the report. The threshold is a triage aid.
 These observations cannot establish exact NFS downtime or node failover time.
 
+#### Diagnosing a slow reconnect
+
+The hosted E38 job uses the runner's private TAP link to observe TCP
+connection attempts after the guest applies Service DNAT. The seven-day
+artifact includes `nfs-tcp.log` with text summaries of SYN, FIN and RST
+packets for TCP 2049. The report uses the runner's clock to match packets
+to each restart window. It counts reserved-port SYNs sent to the old Pod
+after rollout readiness and shows the first SYN to the replacement relative
+to restart. Retransmitted SYNs count. A SYN alone cannot prove a connection
+succeeded. Reused Pod IPs make the two destinations indistinguishable.
+
+For each `NLM latency` record, compare these signals.
+
+- **WRITE queue / RTT** shows accumulated RPC queue and round-trip time
+  across all writes since the preceding checkpoint. Missing or decreasing
+  counters produce `n/a`. One slow fsync can dominate the interval.
+- **Fresh TCP** measures a new connection to the same ClusterIP on the
+  holder VM after grace and both exclusion checks. It uses an ephemeral
+  source port, sends no NFS requests and has a two-second timeout.
+- **route.control** includes the VM's socket states before the check and
+  conntrack tuples during it. Match the control source port and the
+  reserved NFS port separately. The reply source shows the selected backend.
+
+A fast new handshake during a long fsync shows that a new TCP flow could
+reach a listener at that instant. Use the original flow's destination and
+socket state to investigate the mounted client's delay. The guest snapshot
+and TAP trace are specific to the disposable VM setup.
+
 #### Reproducing E38
 
 To repeat E38 on two disposable Linux machines, use a fresh k3s cluster
