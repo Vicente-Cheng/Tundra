@@ -38,6 +38,8 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
+      - name: Test the I/O sampler and timing report
+        run: python3 -B -m unittest discover -s ci/recovery
       - name: Fetch the published v0.3.0-rc2 chart
         run: |
           ci/install-tool.sh helm
@@ -67,14 +69,18 @@ jobs:
         run: |
           echo '### v0.3.0-rc2 / 3s routing delay / ${{ matrix.exporter }} / ${{ matrix.rounds }} planned restarts' >> "$GITHUB_STEP_SUMMARY"
           if [[ -f bin/recovery.log ]]; then
+            echo >> "$GITHUB_STEP_SUMMARY"
             grep -E 'Node .* boot ID|NLM cycle |NLM release verified|Locks: the grace period is over:|its lock is refused' bin/recovery.log \
               | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY" || true
+            python3 ci/recovery/report.py bin/recovery.log ${{ matrix.rounds }} >> "$GITHUB_STEP_SUMMARY"
           fi
-      - name: Save failure diagnostics
-        if: failure()
+      - name: Save recovery timings and diagnostics
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: nlm-recovery-${{ matrix.exporter }}
-          path: bin/e2e-logs/
+          path: |
+            bin/recovery.log
+            bin/e2e-logs/
           if-no-files-found: ignore
           retention-days: 7

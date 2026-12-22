@@ -40,6 +40,15 @@ kubectl create namespace tundra-e2e
 cleanup() {
   status=$?
   set +e
+  if [[ -n "${TUNDRA_RECOVERY_ROUNDS:-}" ]]; then
+    sudo -n dmesg --time-format iso | grep -Ei 'nfs|lockd|nlm|nsm|sunrpc' > "$logs/kernel.log"
+    if (( status != 0 )); then
+      kubectl -n tundra-e2e logs holder > "$logs/holder.log"
+      for pod in holder peer; do
+        timeout 10s kubectl -n tundra-e2e exec "$pod" -- cat /proc/self/mountstats > "$logs/$pod.mountstats"
+      done
+    fi
+  fi
   if (( status != 0 )); then
     kubectl get csinodes -o yaml > "$logs/csinodes.yaml"
     kubectl -n kube-system get pods -o wide > "$logs/system-pods.txt"
@@ -114,7 +123,10 @@ helm install tundra "${TUNDRA_UPGRADE_FROM:-$TUNDRA_CHART}" -n tundra-system --c
   "${overrides[@]}" --atomic --wait --timeout 3m
 release_created=true
 run_suite() {
-  go test -tags=e2e -count=1 -timeout=20m -v ./test/e2e -ginkgo.v -ginkgo.label-filter="$1" -ginkgo.fail-on-empty
+  local limit=20m
+  # Ten E38 cycles can each spend two minutes in fsync on a hard mount.
+  if [[ "$1" == independent-kernels ]]; then limit=28m; fi
+  go test -tags=e2e -count=1 -timeout="$limit" -v ./test/e2e -ginkgo.v -ginkgo.label-filter="$1" -ginkgo.fail-on-empty
 }
 
 # Run CSI before the direct mounts because E13 uninstalls Tundra.
