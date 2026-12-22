@@ -5,6 +5,7 @@ package e2e
 import (
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"os"
 	"strings"
 	"time"
@@ -84,15 +85,21 @@ func exerciseRecovery(export api.NFSExport, first, second string, rounds int) {
 	}
 	for i := range rounds {
 		start := time.Now()
-		ready, grace := checkLockReclaim(export, clients)
+		ready, grace, route := checkLockReclaim(export, clients)
 		reclaimed := time.Now()
 		Expect(kubectl("get", "pod/holder", "-o", "jsonpath={.metadata.uid}")).To(Equal(holder))
 		holderTime := time.Since(reclaimed).Round(time.Millisecond)
 		csi, host := probe("busy")
 		if measureIO {
+			// Use the VM host network, just like the CSI node plugin.
+			if guest := os.Getenv("TUNDRA_RECOVERY_GUEST"); guest != "" {
+				route.Control = checkGuestPath(guest, ip)
+			}
+			io := checkpoint(i + 1)
+			route.EndMS = time.Now().UnixMilli()
 			line, err := json.Marshal(map[string]any{
 				"cycle": i + 1, "ready": ready.Milliseconds(), "grace": grace.Milliseconds(),
-				"holder": holderTime.Milliseconds(), "io": checkpoint(i + 1),
+				"holder": holderTime.Milliseconds(), "io": io, "route": route,
 				"csi": csi, "direct": host,
 			})
 			Expect(err).NotTo(HaveOccurred())
@@ -143,7 +150,30 @@ func recordProbe(start time.Time, output string) probeResult {
 	return probeResult{elapsed.Milliseconds(), json.RawMessage(timings)}
 }
 
-func checkLockReclaim(export api.NFSExport, clients int) (ready, grace time.Duration) {
+// The TAP trace and these window boundaries share the runner's wall clock.
+// All latency measurements still use monotonic clocks.
+type restartRoute struct {
+	StartMS int64           `json:"start_ms"`
+	EndMS   int64           `json:"end_ms"`
+	Old     string          `json:"old"`
+	New     string          `json:"new"`
+	Control json.RawMessage `json:"control,omitempty"`
+}
+
+func checkGuestPath(guest, service string) json.RawMessage {
+	GinkgoHelper()
+	ip, err := netip.ParseAddr(service)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(ip.Is4()).To(BeTrue())
+	script, err := os.ReadFile("../../ci/recovery/guest.py")
+	Expect(err).NotTo(HaveOccurred())
+	return json.RawMessage(command(string(script), "timeout", "15", "ssh",
+		"-i", guest+"/id", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+		"-o", "UserKnownHostsFile="+guest+"/known_hosts", "ubuntu@192.168.241.2",
+		"sudo", "-n", "python3", "-", ip.String()))
+}
+
+func checkLockReclaim(export api.NFSExport, clients int) (ready, grace time.Duration, route restartRoute) {
 	GinkgoHelper()
 	By("replacing the exporter while the CSI holder keeps both descriptors open")
 	name := "nfs-" + string(export.UID)
@@ -152,6 +182,7 @@ func checkLockReclaim(export api.NFSExport, clients int) (ready, grace time.Dura
 	}
 	old := pod()
 	Expect(strings.Fields(old)).To(HaveLen(1))
+	route.Old = kubectl("get", old, "-o", "jsonpath={.status.podIP}")
 	node := exporterNode(export)
 	// Record kernel notifications and reclaim attempts on the disposable VM.
 	command("", "sudo", "-n", "rpcdebug", "-m", "nlm", "-s", "all")
@@ -161,6 +192,7 @@ func checkLockReclaim(export api.NFSExport, clients int) (ready, grace time.Dura
 	}()
 	// Recreate waits for the original writer to exit before reusing its state.
 	restart := time.Now()
+	route.StartMS = restart.UnixMilli()
 	kubectl("rollout", "restart", "deployment/"+name)
 	kubectl("rollout", "status", "deployment/"+name, "--timeout=150s")
 	ready = time.Since(restart)
@@ -169,6 +201,7 @@ func checkLockReclaim(export api.NFSExport, clients int) (ready, grace time.Dura
 	Expect(replacement).NotTo(Equal(old))
 	Expect(exporterNode(export)).To(Equal(node))
 	ip := kubectl("get", replacement, "-o", "jsonpath={.status.podIP}")
+	route.New = ip
 	GinkgoWriter.Printf("Exporter %s replaced by %s on %s (Pod IP %s, Service %s)\n",
 		old, replacement, node, ip, export.Status.Endpoint.Server)
 
@@ -202,5 +235,5 @@ func checkLockReclaim(export api.NFSExport, clients int) (ready, grace time.Dura
 	}
 	GinkgoWriter.Println(prefix, summary)
 	Expect(summary).To(Equal(fmt.Sprintf("%d of %d recorded client(s) told, 2 reclaim(s) granted, 0 refused", clients, clients)))
-	return ready, grace
+	return ready, grace, route
 }

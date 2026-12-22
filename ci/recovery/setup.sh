@@ -8,7 +8,7 @@ if command -v k3s >/dev/null || [[ -e /etc/rancher/k3s/config.yaml ]]; then
 fi
 work=$(mktemp -d)
 sudo apt-get update -qq
-sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils
+sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils tcpdump
 curl -fsSL --retry 3 -o "$work/agent.img" \
   https://cloud-images.ubuntu.com/releases/noble/release-20261213/ubuntu-24.04-server-cloudimg-amd64.img
 echo "ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2  $work/agent.img" | sha256sum -c -
@@ -74,7 +74,7 @@ done
 guest 'sudo bash -se' <<'GUEST'
 cloud-init status --wait
 apt-get -o Acquire::Retries=3 update -qq
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nfs-common
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nfs-common conntrack iproute2
 modprobe nfs
 systemctl start rpcbind rpc-statd
 rpcinfo -t 127.0.0.1 100024 1
@@ -88,3 +88,5 @@ guest 'sudo systemd-run --unit=k3s-agent --property=Delegate=yes /usr/local/bin/
 kubectl wait --for=create node/tundra-agent --timeout=240s
 kubectl wait --for=condition=Ready nodes --all --timeout=180s
 kubectl get nodes -o wide
+# Keep the guest key outside the workspace and artifact paths.
+echo "TUNDRA_RECOVERY_GUEST=$work" >> "$GITHUB_ENV"
