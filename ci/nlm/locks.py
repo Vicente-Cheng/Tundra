@@ -2,11 +2,13 @@
 
 import errno
 import fcntl
+import json
 import sys
 import time
 from contextlib import ExitStack
 from pathlib import Path
 
+MEASURE_IO = Path("/test/io_probe.py").is_file()
 LOCKS = {"flock": fcntl.flock, "fcntl": fcntl.lockf}
 
 
@@ -30,27 +32,45 @@ def hold(root, marker):
             file.write(marker)
             file.flush()
             lock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        Path("/tmp/held").touch()
-        while not Path("/tmp/release").exists():
-            time.sleep(0.2)
+        # Only E38 mounts the sampler in the client ConfigMap.
+        if MEASURE_IO:
+            from io_probe import sample
+            sample(root)
+        else:
+            Path("/tmp/held").touch()
+            while not Path("/tmp/release").exists():
+                time.sleep(0.2)
     Path("/tmp/released").touch()
 
 
 def probe(root, marker, expect_busy):
+    timings = {}
     for name, lock in LOCKS.items():
+        start = time.monotonic_ns()
         with (root / name).open("r+") as file:
+            opened = time.monotonic_ns()
             if file.read() != marker:
                 raise RuntimeError(f"{name}: peer sees different data")
+            read = time.monotonic_ns()
             try:
                 lock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError as error:
+                locked = time.monotonic_ns()
                 if not expect_busy or error.errno not in (errno.EAGAIN, errno.EACCES):
                     raise
-                print(f"{name}: excluded ({error})")
+                result = f"excluded ({error})"
             else:
+                locked = time.monotonic_ns()
                 if expect_busy:
                     raise RuntimeError(f"{name}: peer acquired a held lock")
-                print(f"{name}: acquired after release")
+                result = "acquired after release"
+        closed = time.monotonic_ns()
+        print(f"{name}: {result}")
+        timings[name] = {
+            "open": (opened - start) / 1e6, "read": (read - opened) / 1e6,
+            "lock": (locked - read) / 1e6, "close": (closed - locked) / 1e6,
+        }
+    print("NLM probe " + json.dumps(timings))
 
 
 if __name__ == "__main__":
@@ -64,4 +84,5 @@ if __name__ == "__main__":
         sys.exit(0)
     elif role != "peer":
         sys.exit(f"unknown role {role}")
-    time.sleep(900)
+    # Keep the peer available through ten slow E38 checkpoints.
+    time.sleep(1800 if MEASURE_IO else 900)
