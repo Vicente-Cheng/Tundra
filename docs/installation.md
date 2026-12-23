@@ -96,3 +96,6 @@ kubectl -n tundra-system get deployment tundra
 ```
 
 Next, [export an existing PVC](../README.md#export-an-existing-pvc).
+
+For clients affected by long reconnect delays, review the
+[optional conntrack DaemonSet](conntrack.md) before enabling host network access.
