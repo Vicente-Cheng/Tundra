@@ -66,7 +66,7 @@ metrics with a pinned image and no Tundra controller.
 
 [NLM stability](../.github/workflows/nlm-stability.yml) runs E38 daily at
 04:15 Taipei time, on manual dispatch and on changes to its test inputs.
-Both jobs verify the published v0.3.0-rc2 archive against its pinned SHA-256
+The two regular jobs verify the published v0.3.0-rc2 archive against its pinned SHA-256
 checksum. The baseline uses the chart defaults. The comparison job overrides
 only the exporter with the resolved ArcticWolf head digest. Each job keeps
 one holder running through ten consecutive exporter replacements.
@@ -140,6 +140,36 @@ A fast new handshake during a long fsync shows that a new TCP flow could
 reach a listener at that instant. Use the original flow's destination and
 socket state to investigate the mounted client's delay. The guest snapshot
 and TAP trace are specific to the disposable VM setup.
+
+#### Comparing conntrack timeouts
+
+The extra `rc2-conntrack` job runs on pull requests that trigger NLM
+stability. For a manual run, select **Include the paired RC2 SYN_SENT
+timeout experiment**. Scheduled runs keep the original two jobs.
+
+The experiment tests whether an unanswered SYN keeps reconnects mapped to
+a retired Pod. It changes only `nf_conntrack_tcp_timeout_syn_sent` on the
+disposable holder VM. This setting affects every TCP connection attempt
+in that network namespace. Five seconds is an experimental value. Applying
+it to shared nodes could expire mappings for unrelated traffic.
+
+- Keep one RC2 exporter configuration, mount and lock holder for ten pairs
+  of restarts. Each pair uses 120 s and 5 s in alternating order
+  (120, 5, 5, 120, repeated five times). Keep the three-second startup delay.
+- Require a 120 s initial value. Check the guest setting before each restart
+  and again after grace in `route.control.syn_sent_s`. Restore and verify
+  120 s in test cleanup. No persistent sysctl settings are written.
+- Compare peak fsync durations, gaps between verified writes, the time of
+  the first SYN to the replacement and how often SYNs reached the old Pod
+  after rollout readiness. The report counts affected cycles, including a
+  separate count for any old-Pod SYN during the restart window.
+
+Check both groups for attempts to reach a retired Pod. A run without a
+baseline stall or without old-Pod attempts at 5 s is inconclusive. The
+experiment requires the same reclaim, exclusion and final release checks
+as E38. A green job confirms the checks ran successfully. Inspect the
+timings to evaluate the effect on I/O. Any improvement applies to this
+topology and does not establish a safe cluster-wide setting.
 
 #### Reproducing E38
 
