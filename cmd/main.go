@@ -15,6 +15,7 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/certwatcher"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
@@ -22,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	storagev1alpha1 "github.com/Vicente-Cheng/Tundra/api/v1alpha1"
+	"github.com/Vicente-Cheng/Tundra/internal/conntrack"
 	"github.com/Vicente-Cheng/Tundra/internal/controller"
 	// +kubebuilder:scaffold:imports
 )
@@ -40,6 +42,8 @@ func init() {
 
 // nolint:gocyclo
 func main() {
+	var agentID string
+	flag.StringVar(&agentID, "conntrack-agent", "", "Run the node conntrack agent for this release ID.")
 	var metricsAddr string
 	var metricsCertPath, metricsCertName, metricsCertKey string
 	var webhookCertPath, webhookCertName, webhookCertKey string
@@ -72,6 +76,18 @@ func main() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+
+	if agentID != "" {
+		c, err := client.NewWithWatch(ctrl.GetConfigOrDie(), client.Options{Scheme: scheme})
+		if err == nil {
+			err = conntrack.Run(ctrl.SetupSignalHandler(), c, agentID)
+		}
+		if err != nil {
+			setupLog.Error(err, "conntrack agent failed")
+			os.Exit(1)
+		}
+		return
+	}
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
 	// due to its vulnerabilities. More specifically, disabling http/2 will
