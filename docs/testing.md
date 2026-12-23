@@ -40,6 +40,7 @@ artifact from GitHub Actions for NFSExport status, events, and Pod logs.
 | E37 | Upgrade a v0.2.0-rc1 export with an open file, verify the original nolock endpoint, then enable and disable locking. |
 | E38 | Verify remote CSI lock recovery across exporter replacements on two independent Linux kernels. |
 | E39 | [Move data and state PVCs between two workers](#three-kernel-failover-lab) before starting a CSI holder on a third kernel. |
+| E40 | [Move the live exporter from A to B](#planned-failover) with the original CSI mount, both locks and verified I/O on C. |
 
 E34–E36 run against the source chart and published charts from 0.3.0
 prereleases onward. Published 0.1.x and 0.2.x charts retain the original
@@ -322,5 +323,41 @@ cluster diagnostics on failure. SSH keys, QEMU sockets and disk images
 stay in a temporary directory on the disposable runner.
 
 A pass establishes storage portability and a healthy starting mount.
-No running exporter moves during E39. Live migration, abrupt node loss,
-lock reclaim and recovery latency need separate fault-injection tests.
+No running exporter moves during E39.
+
+### Planned failover
+
+E40 runs on a separate three-node lab. It repeats the disk rehearsal and
+starts the same clients as E39. The CSI holder on C keeps both lock files
+and the heartbeat file open. A peer on B first checks both locks are busy.
+The holder syncs a separate marker to the export before the transfer.
+
+1. Cordon A and request normal deletion of its exporter Pod. Wait for that
+   Pod to disappear and reject a replacement that is already scheduled.
+2. Unmount and detach both disks from A. Use the E39 writer checks before
+   mounting them on B. Only then label B for scheduling. The Deployment
+   creates a new Pod and the original ClusterIP stays in use.
+3. Check that the new exporter runs on B. Require the end-of-grace log to
+   report both recorded clients notified, two reclaims granted and none
+   refused. Wait for a fresh verified heartbeat after grace.
+4. Check both client Pod UIDs, container IDs, mount information, claim
+   bindings, export identity, endpoint, Service UID and handle key digest.
+   The peer must read the committed marker and remain excluded from both
+   locks after grace. It must acquire both after the holder releases them.
+
+The Actions summary reports elapsed time from the deletion request,
+including Kubernetes observation delays, disk operations, image pulls and
+startup where applicable. Grace confirmation includes log polling. It is
+an upper bound on the grant times for a successful run.
+
+The holder and runner share the Linux monotonic clock on C. Only E40 opts
+into per-transaction timestamps. The first verified I/O is the first
+write, fsync and read-back completion observed after the disks left A.
+The transfer gap spans the last verified completion before detach and
+the first one after. It includes the 200 ms sampling sleep. The maximum
+gap and peak fsync cover the entire checkpoint window. Reads can hit the
+client page cache. One run cannot establish a recovery deadline.
+
+This is a coordinated test on healthy workers with a single disk host.
+The lab drives disk relocation explicitly. Abrupt node loss, automatic
+fencing and recovery from a storage outage are outside this test.
