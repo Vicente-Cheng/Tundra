@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# E39 establishes a healthy three-kernel baseline before fault injection.
+# Run the E39 baseline alone or keep both clients alive for E40.
 set -euo pipefail
 [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
+scenario=${1:-E39}
+[[ $scenario == E39 || $scenario == E40 ]]
+active=server-a
 k() { kubectl -n tundra-lab "$@"; }
 k create -f - <<'YAML'
 apiVersion: storage.polr.io/v1alpha1
@@ -48,15 +51,27 @@ k get pods -o wide
 marker held
 holder_uid=$(k get pod holder -o jsonpath='{.metadata.uid}')
 probe busy
+if [[ $scenario == E40 ]]; then
+  k exec holder -- touch /tmp/trace-heartbeats
+fi
 k exec holder -- touch /tmp/checkpoint-0
 marker heartbeat-0.json
 k exec holder -- cat /tmp/heartbeat-0.json | jq -e 'select(.samples > 0 and .fsync >= 0)'
 sudo nft -n list table ip "$table" | grep -E 'counter packets [1-9]'
+if [[ $scenario == E40 ]]; then
+  python3 -u ci/failover/planned.py "$export_uid"
+  active=server-b
+  echo "Checking exclusion after grace on B"
+  probe busy
+fi
 k exec holder -- touch /tmp/release
 marker released
 probe free
 [[ $(k get pod holder -o jsonpath='{.metadata.uid}') == "$holder_uid" ]]
 k delete pod holder peer --timeout=90s
 k delete nfsexport shared-files --cascade=foreground --timeout=120s
-python3 ci/failover/disks.py detach server-a
-echo "E39 passed on server-a with holder client-c and peer server-b"
+python3 ci/failover/disks.py detach "$active"
+echo "$scenario passed on $active with holder client-c and peer server-b"
+if [[ $scenario == E40 ]]; then
+  echo "Both locks excluded the peer after grace and were acquired after release. Cleanup passed." >> "$GITHUB_STEP_SUMMARY"
+fi
