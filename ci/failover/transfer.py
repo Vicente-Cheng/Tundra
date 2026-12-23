@@ -1,5 +1,6 @@
 """Verify the same CSI holder across planned and abrupt exporter transfers."""
 
+from ipaddress import IPv4Address
 import json
 import os
 from pathlib import Path
@@ -8,7 +9,7 @@ import sys
 import time
 import uuid
 
-from disks import LABEL
+from disks import LABEL, NODES
 from power_loss import cut_power
 from clients import check_clients
 
@@ -119,7 +120,45 @@ def recover_dead_node(node_uid, old, mark):
     mark("old Pod gone")
 
 
-def move(uid, old, abrupt):
+def worker_b():
+    work = Path(os.environ["TUNDRA_LAB"])
+    return ["ssh", "-i", str(work / "id"), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+            "-o", f"UserKnownHostsFile={work}/known_hosts", "ubuntu@" + NODES["server-b"]]
+
+
+def inspect_clients(service, old, reset):
+    script = Path(__file__).with_name("transports.py").read_text()
+    args = ["sudo", "python3", "-", str(IPv4Address(service)), str(IPv4Address(old)), "reset" if reset else "observe"]
+    for node in ("client-c", "server-b"):
+        print(f"Checking {node} transports before disk attachment")
+        ssh = [] if node == "client-c" else worker_b()
+        subprocess.run([*ssh, *args], input=script, text=True, check=True, timeout=30)
+
+
+def diagnose_grace_failure(service, new):
+    # Diagnostics never substitute for the original grace or peer checks.
+    try:
+        print("Grace check failed. Checking exclusion on the original CSI peer.")
+        print(k("exec", "peer", "--", "python3", "/test/locks.py", "busy", "/data", service, timeout=45))
+    except subprocess.SubprocessError as error:
+        print(f"Peer diagnostic failed: {error}")
+    try:
+        print(k("exec", "holder", "--", "sh", "-ec",
+                'test ! -e /tmp/release; for fd in /proc/1/fd/*; do '
+                'case "$(readlink "$fd")" in /data/flock|/data/fcntl) readlink "$fd"; '
+                'cat "/proc/1/fdinfo/${fd##*/}";; esac; done', timeout=10))
+    except subprocess.SubprocessError as error:
+        print(f"Holder diagnostic failed: {error}")
+    try:
+        pod = str(IPv4Address(new["status"]["podIP"]))
+        subprocess.run([*worker_b(), "sudo", "python3", "-u", "-", pod, service],
+                       input=Path(__file__).with_name("fresh_peer.py").read_text(),
+                       text=True, timeout=45, check=True)
+    except subprocess.SubprocessError as error:
+        print(f"Fresh peer diagnostic failed: {error}")
+
+
+def move(uid, old, abrupt, reset=False):
     timing = {}
     disk = [sys.executable, "ci/failover/disks.py"]
 
@@ -144,7 +183,11 @@ def move(uid, old, abrupt):
 
     pending = exporter(uid)
     require(not pending or not pending["spec"].get("nodeName"), "replacement scheduled before transfer")
-    if not abrupt:
+    service = str(IPv4Address(k("get", "service/nfs-" + uid, "-o", "jsonpath={.spec.clusterIP}")))
+    if abrupt:
+        inspect_clients(service, old["status"]["podIP"], reset)
+        mark("client sockets reset" if reset else "client sockets inspected")
+    else:
         subprocess.run([*disk, "detach", "server-a"], check=True)
         detached = time.monotonic_ns()
         mark("disks detached", detached)
@@ -171,7 +214,12 @@ def move(uid, old, abrupt):
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
         logs = k("logs", name, "-c", "arcticwolf")
-        if check_grace(logs):
+        try:
+            complete = check_grace(logs)
+        except RuntimeError:
+            diagnose_grace_failure(service, new)
+            raise
+        if complete:
             print(GRACE, EXPECTED)
             mark("grace confirmed")
             break
@@ -205,14 +253,17 @@ def main():
     marker = str(uuid.uuid4())
     k("exec", "holder", "--", "python3", "-c",
       "import os,sys; f=open('/data/committed','x'); f.write(sys.argv[1]); f.flush(); os.fsync(f.fileno())", marker)
-    timing = move(uid, old, abrupt)
+    reset = abrupt and os.environ.get("TUNDRA_RESET_STALE") == "true"
+    timing = move(uid, old, abrupt, reset=reset)
     require(identity(uid) == original, "export, storage, client or CSI mount identity changed")
     require(k("exec", "peer", "--", "cat", "/data/committed", timeout=420 if abrupt else 180) == marker,
             "committed data missing from B")
     print("Verified both original mounts, clients, export, storage and committed marker")
     print(scenario, "timings (ms)", json.dumps(timing))
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
-        title = "E41 unplanned" if abrupt else "E40 planned"
+        title = "E40 planned"
+        if abrupt:
+            title = "E41 with scoped socket reset" if reset else "E41 without socket reset"
         origin = "VM power cut" if abrupt else "Pod deletion request"
         print(f"### {title} transfer from A to B\n", file=summary)
         print("| Milestone or duration | ms |\n|---|---:|", file=summary)
