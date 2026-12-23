@@ -18,8 +18,16 @@ permissions:
   contents: read
 
 jobs:
-  baseline:
-    name: E39 / three kernels / storage and locks
+  lab:
+    name: ${{ matrix.scenario }} / ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scenario: E39
+            name: three kernels / storage and locks
+          - scenario: E40
+            name: planned failover / A to B
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -28,7 +36,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: Check disk safety conditions
+      - name: Check disk safety and recovery evidence
         run: python3 -B -m unittest discover -s ci/failover
       - name: Build the controller and prepare Helm
         run: |
@@ -39,15 +47,15 @@ jobs:
         run: ci/failover/setup.sh
       - name: Move both volumes between workers and verify their contents
         run: ci/failover/storage.sh
-      - name: Check remote CSI locks and verified I/O on the initial server
-        run: ci/failover/baseline.sh
+      - name: Check remote CSI locks and verified I/O
+        run: ci/failover/baseline.sh "${{ matrix.scenario }}"
       - name: Collect cluster diagnostics
         if: failure()
         run: |
           kubectl get nodes,pv -o wide || true
           kubectl get pods,pvc -A -o wide || true
           kubectl -n tundra-lab get events --sort-by=.metadata.creationTimestamp || true
-          kubectl -n tundra-lab logs -l storage.polr.io/export-uid --tail=100 || true
+          kubectl -n tundra-lab logs -l storage.polr.io/export-uid -c arcticwolf --tail=150 || true
           kubectl -n tundra-lab logs -l app=client --prefix --tail=60 || true
           kubectl -n tundra-system logs deployment/tundra --tail=50 || true
           kubectl -n tundra-system logs ds/tundra-conntrack --tail=50 || true
