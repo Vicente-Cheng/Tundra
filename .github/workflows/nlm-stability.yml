@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       conntrack:
-        description: Include the paired RC2 SYN_SENT timeout experiment
+        description: Include paired RC2 scoped and guest-wide SYN_SENT timeout experiments
         type: boolean
         default: false
   pull_request:
@@ -19,6 +19,7 @@ on:
       - ci/nfs-csi-values.yaml
       - ci/setup-*.sh
       - examples/nfs-csi/**
+      - examples/conntrack/**
       - test/e2e/**
 
 permissions:
@@ -32,11 +33,15 @@ jobs:
       matrix:
         exporter: [rc2, head]
         rounds: [10]
-        include: ${{ fromJSON((github.event_name == 'pull_request' || inputs.conntrack) && '[{"exporter":"rc2-conntrack","rounds":20}]' || '[]') }}
+        include: >-
+          ${{ fromJSON(inputs.conntrack &&
+            '[{"exporter":"rc2-conntrack","rounds":20},{"exporter":"rc2-scoped","rounds":20}]' ||
+            github.event_name == 'pull_request' && '[{"exporter":"rc2-scoped","rounds":20}]' || '[]') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ matrix.exporter == 'rc2-conntrack' && 65 || 35 }}
+    timeout-minutes: ${{ matrix.rounds == 20 && 65 || 35 }}
     env:
-      TUNDRA_CONNTRACK_AB: ${{ matrix.exporter == 'rc2-conntrack' && 'true' || 'false' }}
+      TUNDRA_CONNTRACK_AB: ${{ matrix.rounds == 20 && 'true' || 'false' }}
+      TUNDRA_SCOPED: ${{ matrix.exporter == 'rc2-scoped' && 'true' || 'false' }}
       KUBECONFIG: ${{ github.workspace }}/bin/kubeconfig
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

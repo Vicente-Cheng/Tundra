@@ -89,6 +89,13 @@ kubectl wait --for=create node/tundra-agent --timeout=240s
 kubectl wait --for=condition=Ready nodes --all --timeout=180s
 kubectl get nodes -o wide
 if [[ ${TUNDRA_CONNTRACK_AB:-} == true ]]; then
+  if [[ ${TUNDRA_SCOPED:-} == true ]]; then
+    guest 'sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nftables &&
+      sudo install -d -m 755 /run/tundra-scoped'
+    guest 'sudo install -m 644 /dev/stdin /run/tundra-scoped/nfs_timeout.py' < examples/conntrack/nfs_timeout.py
+    guest 'sudo install -m 644 /dev/stdin /run/tundra-scoped/check_scope.py' < ci/recovery/check_scope.py
+    guest 'sudo unshare --net python3 /run/tundra-scoped/check_scope.py'
+  fi
   # Only this disposable guest may run the timeout experiment.
   guest 'test "$(cat /proc/sys/net/netfilter/nf_conntrack_tcp_timeout_syn_sent)" = 120 &&
     sudo touch /run/tundra-conntrack-experiment'

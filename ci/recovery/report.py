@@ -26,7 +26,7 @@ def measurements(record):
                 yield f"{peer.upper()} {name} {phase}", probe["ops"][name][phase]
 
 
-def report(lines, planned, trace=None, experiment=False):
+def report(lines, planned, trace=None, experiment=False, scoped=False):
     baseline = {}
     cycles = {}
     for line in lines:
@@ -62,10 +62,11 @@ def report(lines, planned, trace=None, experiment=False):
     if experiment:
         if planned != 20 or trace is None:
             raise ValueError("the timeout experiment requires 20 restarts and a TAP trace")
-        compare_timeouts(cycles, trace)
+        compare_timeouts(cycles, trace, scoped)
 
 
 if __name__ == "__main__":
     trace = Path(sys.argv[3]).read_text().splitlines() if len(sys.argv) > 3 else None
     report(Path(sys.argv[1]).read_text().splitlines(), int(sys.argv[2]), trace,
-           experiment=os.getenv("TUNDRA_CONNTRACK_AB") == "true")
+           experiment=os.getenv("TUNDRA_CONNTRACK_AB") == "true",
+           scoped=os.getenv("TUNDRA_SCOPED") == "true")
