@@ -39,6 +39,7 @@ artifact from GitHub Actions for NFSExport status, events, and Pod logs.
 | E36 | Verify NLM reclaim through CSI and a direct mount after replacing the exporter on the same node. |
 | E37 | Upgrade a v0.2.0-rc1 export with an open file, verify the original nolock endpoint, then enable and disable locking. |
 | E38 | Verify remote CSI lock recovery across exporter replacements on two independent Linux kernels. |
+| E39 | [Move data and state PVCs between two workers](#three-kernel-failover-lab) before starting a CSI holder on a third kernel. |
 
 E34–E36 run against the source chart and published charts from 0.3.0
 prereleases onward. Published 0.1.x and 0.2.x charts retain the original
@@ -272,3 +273,54 @@ ci/install-tool.sh kind
 ci/setup-kind.sh
 TUNDRA_CLUSTER=kind make test-e2e
 ```
+
+## Three-kernel failover lab
+
+Run **NFS failover lab** from GitHub Actions on a disposable Ubuntu 24.04
+hosted runner. Pull requests changing the lab also run this workflow.
+E39 is independent of the scheduled E38 restart comparisons.
+
+| Node | Role |
+| --- | --- |
+| client-c | Runner VM, k3s control plane, Tundra manager, conntrack agent and CSI lock holder |
+| server-a | QEMU worker, initial exporter |
+| server-b | QEMU worker, alternate disk owner and CSI peer during the baseline |
+
+The three nodes share a private bridge with host-gw routing. Each guest
+uses a separate uplink for downloads. The job verifies three distinct
+kernel boot IDs and CSI registration on each node. It builds Tundra from
+the checkout and records the resolved ArcticWolf head digest in the setup
+log. Only client-c enables the [scoped timeout agent](conntrack.md).
+
+### Storage rehearsal
+
+Two raw disk images on the runner hold separate ext4 filesystems for
+the data and NLM state claims. The disks move together between workers
+through the QEMU monitor. Each has a static local PV and a pre-bound RWO
+claim. The PVs require the node label `test.tundra.io/disks=active`.
+The harness adds that label only after checking both writer locks and
+mounting the expected filesystem UUIDs. The volume directories live
+inside the filesystems so an absent disk cannot expose an empty fallback.
+
+Before NFS starts, a Pod writes distinct markers on A. After that Pod
+exits, the lab removes the label, unmounts the filesystems and waits for
+QEMU to release both devices. It checks that both images can be opened
+for writing before attaching them to B. A Pod on B verifies the original
+claims and markers. The lab repeats the checks on A after moving both
+disks back. A failed check stops the run. This single-host disk model
+does not test distributed storage, production fencing or control-plane HA.
+
+### CSI baseline
+
+E39 starts a locking NFSExport on A using both original claims. The holder
+on C keeps `flock` and `fcntl` locks while writing, syncing and checking a
+sequence number. The CSI peer on B must see the same lock file contents,
+fail to acquire both held locks and acquire both after release. The job
+checks the scoped SYN counter on C, deletes the consumers and export, then
+detaches both disks. The workflow logs retain the checkpoints and collect
+cluster diagnostics on failure. SSH keys, QEMU sockets and disk images
+stay in a temporary directory on the disposable runner.
+
+A pass establishes storage portability and a healthy starting mount.
+No running exporter moves during E39. Live migration, abrupt node loss,
+lock reclaim and recovery latency need separate fault-injection tests.
