@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -85,24 +86,37 @@ func exerciseRecovery(export api.NFSExport, first, second string, rounds int) {
 	}
 	guest := os.Getenv("TUNDRA_RECOVERY_GUEST")
 	experiment := measureIO && os.Getenv("TUNDRA_CONNTRACK_AB") == "true"
+	scoped := experiment && os.Getenv("TUNDRA_SCOPED") == "true"
 	if experiment {
 		Expect(guest).NotTo(BeEmpty())
 		Expect(rounds).To(Equal(20))
 		Expect(os.Getenv("TUNDRA_EXPORTER_IMAGE")).To(BeEmpty())
 		DeferCleanup(func() {
-			Expect(guestCommand(guest, "timeout", "120")).To(Equal("120"))
-			GinkgoWriter.Println("Restored guest SYN_SENT timeout to 120 seconds")
+			if scoped {
+				Expect(setGuestPolicy(guest, ip, "120")).To(Equal(-1))
+				GinkgoWriter.Println("Removed scoped NFS policy with guest timeout unchanged")
+			} else {
+				Expect(guestCommand(guest, "timeout", "120")).To(Equal("120"))
+				GinkgoWriter.Println("Restored guest SYN_SENT timeout to 120 seconds")
+			}
 		})
 	}
 	for i := range rounds {
+		var before *int
 		if experiment {
 			// Reverse the order every pair on the same VM and CSI mount.
 			seconds := [...]string{"120", "5", "5", "120"}[i%4]
-			Expect(guestCommand(guest, "timeout", seconds)).To(Equal(seconds))
-			GinkgoWriter.Printf("E38 cycle %d guest SYN_SENT timeout %ss\n", i+1, seconds)
+			if scoped {
+				count := setGuestPolicy(guest, ip, seconds)
+				before = &count
+			} else {
+				Expect(guestCommand(guest, "timeout", seconds)).To(Equal(seconds))
+			}
+			GinkgoWriter.Printf("E38 cycle %d NFS SYN_SENT timeout %ss\n", i+1, seconds)
 		}
 		start := time.Now()
 		ready, grace, route := checkLockReclaim(export, clients)
+		route.NFTBefore = before
 		reclaimed := time.Now()
 		Expect(kubectl("get", "pod/holder", "-o", "jsonpath={.metadata.uid}")).To(Equal(holder))
 		holderTime := time.Since(reclaimed).Round(time.Millisecond)
@@ -170,19 +184,33 @@ func recordProbe(start time.Time, output string) probeResult {
 // The TAP trace and these window boundaries share the runner's wall clock.
 // All latency measurements still use monotonic clocks.
 type restartRoute struct {
-	StartMS int64           `json:"start_ms"`
-	EndMS   int64           `json:"end_ms"`
-	Old     string          `json:"old"`
-	New     string          `json:"new"`
-	Control json.RawMessage `json:"control,omitempty"`
+	StartMS   int64           `json:"start_ms"`
+	EndMS     int64           `json:"end_ms"`
+	Old       string          `json:"old"`
+	New       string          `json:"new"`
+	NFTBefore *int            `json:"nft_before,omitempty"`
+	Control   json.RawMessage `json:"control,omitempty"`
 }
 
-func checkGuestPath(guest, service string) json.RawMessage {
+func guestAddress(service string) string {
 	GinkgoHelper()
 	ip, err := netip.ParseAddr(service)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(ip.Is4()).To(BeTrue())
-	return json.RawMessage(guestCommand(guest, ip.String()))
+	return ip.String()
+}
+
+func setGuestPolicy(guest, service, seconds string) int {
+	GinkgoHelper()
+	count, err := strconv.Atoi(guestCommand(guest, "policy", guestAddress(service), seconds))
+	Expect(err).NotTo(HaveOccurred())
+	Expect(count >= 0).To(Equal(seconds == "5"))
+	return count
+}
+
+func checkGuestPath(guest, service string) json.RawMessage {
+	GinkgoHelper()
+	return json.RawMessage(guestCommand(guest, guestAddress(service)))
 }
 
 // SSH forwards arguments through the remote shell. Only pass a parsed IPv4

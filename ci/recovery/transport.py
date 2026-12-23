@@ -65,13 +65,25 @@ def transport_report(baseline, cycles, trace):
         raise ValueError("no reserved-port NFS SYNs in the E38 TAP trace")
 
 
-def compare_timeouts(cycles, trace):
+def scoped_timeout(route):
+    if route["control"].get("syn_sent_s") != 120:
+        raise ValueError("expected the guest-wide SYN_SENT timeout to stay at 120s")
+    before = route.get("nft_before")
+    after = route["control"].get("nft_packets")
+    if before == after == -1:
+        return 120
+    if isinstance(before, int) and isinstance(after, int) and 0 <= before < after:
+        return 5
+    raise ValueError("missing policy evidence or no new NFS match before the control probe")
+
+
+def compare_timeouts(cycles, trace, scoped=False):
     """Verify the guest readbacks and distinguish old-backend attempts from clean reconnects."""
     packets = list(syn_times(trace))
     groups = {120: [], 5: []}
     for cycle, record in sorted(cycles.items()):
         route = record["route"]
-        seconds = route["control"].get("syn_sent_s")
+        seconds = scoped_timeout(route) if scoped else route["control"].get("syn_sent_s")
         if seconds != (120, 5, 5, 120)[(cycle - 1) % 4]:
             raise ValueError(f"unexpected guest timeout in cycle {cycle}: {seconds}")
         old_after, first = reconnects(record, packets)
@@ -82,6 +94,8 @@ def compare_timeouts(cycles, trace):
         groups[seconds].append((record["io"], old, old_after > 0, first))
 
     print("\n#### Paired RC2 conntrack experiment\n")
+    if scoped:
+        print("Only the NFS ClusterIP on TCP 2049 used the short policy. The guest default stayed at 120 s.\n")
     print("Times in ms. Old Pod columns count cycles with at least one reserved-port SYN.\n")
     print("| SYN_SENT | Cycles | Old Pod | Old after ready | First new SYN max | "
           "fsync median | fsync max | fsync ≥30 s | Gap max |")
