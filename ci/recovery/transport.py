@@ -1,6 +1,7 @@
 """Correlate the remote NFS transport with exporter replacement windows."""
 
 import re
+from statistics import median
 
 SYN = re.compile(r"^(\d+\.\d+) IP 192\.168\.241\.2\.(\d+) > ([\d.]+)\.2049: Flags \[S[EW]*\]")
 
@@ -62,3 +63,36 @@ def transport_report(baseline, cycles, trace):
         print(f"| {cycle} | {record['io']['fsync']:.1f} | {delta} | {old} | {first} | {fresh} |")
     if not any(port < 1024 for _, port, _ in packets):
         raise ValueError("no reserved-port NFS SYNs in the E38 TAP trace")
+
+
+def compare_timeouts(cycles, trace):
+    """Verify the guest readbacks and distinguish old-backend attempts from clean reconnects."""
+    packets = list(syn_times(trace))
+    groups = {120: [], 5: []}
+    for cycle, record in sorted(cycles.items()):
+        route = record["route"]
+        seconds = route["control"].get("syn_sent_s")
+        if seconds != (120, 5, 5, 120)[(cycle - 1) % 4]:
+            raise ValueError(f"unexpected guest timeout in cycle {cycle}: {seconds}")
+        old_after, first = reconnects(record, packets)
+        if not isinstance(first, int):
+            raise ValueError(f"missing replacement SYN or distinct Pod IP in cycle {cycle}")
+        old = any(port < 1024 and dest == route["old"] and route["start_ms"] <= ts <= route["end_ms"]
+                  for ts, port, dest in packets)
+        groups[seconds].append((record["io"], old, old_after > 0, first))
+
+    print("\n#### Paired RC2 conntrack experiment\n")
+    print("Times in ms. Old Pod columns count cycles with at least one reserved-port SYN.\n")
+    print("| SYN_SENT | Cycles | Old Pod | Old after ready | First new SYN max | "
+          "fsync median | fsync max | fsync ≥30 s | Gap max |")
+    print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    for seconds, rows in groups.items():
+        io, old, late, first = zip(*rows)
+        sync = [sample["fsync"] for sample in io]
+        gap = max(sample["gap"] for sample in io)
+        print(f"| {seconds}s | {len(rows)} | {sum(old)} | {sum(late)} | {max(first)} | "
+              f"{median(sync):.1f} | {max(sync):.1f} | {sum(ms >= 30000 for ms in sync)} | {gap:.1f} |")
+    if not any(row[2] and row[0]["fsync"] >= 30000 for row in groups[120]):
+        print("\nInconclusive. The baseline did not reproduce a slow fsync with late old-Pod SYNs.")
+    elif not any(row[1] for row in groups[5]):
+        print("\nInconclusive. No old-Pod SYNs were observed with the shorter timeout.")
