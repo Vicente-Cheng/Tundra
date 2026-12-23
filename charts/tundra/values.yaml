@@ -8,3 +8,9 @@ exporter:
   image: arcticwolf:a3d078d
   # Legacy images require omission. Current images need IPs, CIDRs or ["*"].
   clients: []
+conntrack:
+  # Manage IPv4 NFS SYN timeouts on Linux clients. Requires host networking and NET_ADMIN.
+  enabled: false
+  # Additional node labels for the client pool. Linux is always required.
+  nodeSelector: {}
+  tolerations: []

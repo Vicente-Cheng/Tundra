@@ -16,6 +16,7 @@ import yaml
 with open("bin/rendered.yaml") as f:
     objects = {item["kind"]: item for item in yaml.safe_load_all(f) if item}
 assert objects["CustomResourceDefinition"]["metadata"]["name"] == "nfsexports.storage.polr.io"
+assert "DaemonSet" not in objects
 rules = objects["ClusterRole"]["rules"]
 
 def verbs(resource):
@@ -45,3 +46,32 @@ env = manager["spec"]["template"]["spec"]["containers"][0]["env"]
 value = next(item["value"] for item in env if item["name"] == "ARCTICWOLF_CLIENTS")
 assert json.loads(value) == ["192.0.2.7", "2001:db8::/64"]
 '
+
+helm template smoke "$archive" -n tundra-check --set conntrack.enabled=true \
+  --set-string conntrack.nodeSelector.pool=clients --set-string controller.image=example.org/tundra:test \
+  --show-only templates/conntrack.yaml > bin/conntrack.yaml
+kubeconform -strict -summary -kubernetes-version 1.37.0 bin/conntrack.yaml
+python3 - <<'PY'
+import yaml
+with open("bin/conntrack.yaml") as f:
+    objects = {item["kind"]: item for item in yaml.safe_load_all(f) if item}
+pod = objects["DaemonSet"]["spec"]["template"]["spec"]
+assert pod["hostNetwork"] and "volumes" not in pod
+assert pod["nodeSelector"] == {"kubernetes.io/os": "linux", "pool": "clients"}
+agent, = pod["containers"]
+assert agent["image"] == "example.org/tundra:test"
+assert agent["args"][0].startswith("--conntrack-agent=")
+security = agent["securityContext"]
+assert security["capabilities"] == {"drop": ["ALL"], "add": ["NET_ADMIN"]}
+assert security["readOnlyRootFilesystem"] and not security["allowPrivilegeEscalation"]
+assert not security.get("privileged")
+role = objects["ClusterRole"]
+binding = objects["ClusterRoleBinding"]
+assert binding["roleRef"]["name"] == role["metadata"]["name"]
+assert binding["subjects"][0]["namespace"] == "tundra-check"
+assert binding["subjects"][0]["name"] == pod["serviceAccountName"] == objects["ServiceAccount"]["metadata"]["name"]
+assert role["rules"] == [
+    {"apiGroups": ["storage.polr.io"], "resources": ["nfsexports"], "verbs": ["list", "watch"]},
+    {"apiGroups": [""], "resources": ["services"], "verbs": ["list", "watch"]},
+]
+PY
