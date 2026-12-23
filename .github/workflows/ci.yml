@@ -87,6 +87,8 @@ jobs:
         run: |
           PATH="$PWD/bin:$PATH" KUBECONFIG="$PWD/bin/kubeconfig" make test-e2e
           echo "exporter=$(cat bin/e2e-logs/image.txt)" >> "$GITHUB_OUTPUT"
+      - name: Check node conntrack policy lifecycle and IP reuse
+        run: PATH="$PWD/bin:$PATH" KUBECONFIG="$PWD/bin/kubeconfig" ci/test-conntrack.sh
       - name: Save the controller archive imported into k3s
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
