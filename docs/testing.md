@@ -41,6 +41,7 @@ artifact from GitHub Actions for NFSExport status, events, and Pod logs.
 | E38 | Verify remote CSI lock recovery across exporter replacements on two independent Linux kernels. |
 | E39 | [Move data and state PVCs between two workers](#three-kernel-failover-lab) before starting a CSI holder on a third kernel. |
 | E40 | [Move the live exporter from A to B](#planned-failover) with the original CSI mount, both locks and verified I/O on C. |
+| E41 | [Cut power to A](#unplanned-worker-loss), confirm disk release and measure recovery on B with the same locked CSI mount. |
 
 E34–E36 run against the source chart and published charts from 0.3.0
 prereleases onward. Published 0.1.x and 0.2.x charts retain the original
@@ -313,6 +314,14 @@ does not test distributed storage, production fencing or control-plane HA.
 
 ### CSI baseline
 
+Each workflow run resolves the ArcticWolf head digest once for E39,
+E40 and both E41 jobs. Before mounting, the runner exempts TCP between B and A's exporter Pod
+from source NAT on its bridge. Otherwise the exporter can record both client
+names at C's address. Require separate initial records for B (192.168.241.3)
+and C (192.168.241.1). After a transfer, require a successful notification
+log for each of these addresses in addition to the grace summary. The lab
+leaves Service DNAT in place. No policy is installed on production nodes.
+
 E39 starts a locking NFSExport on A using both original claims. The holder
 on C keeps `flock` and `fcntl` locks while writing, syncing and checking a
 sequence number. The CSI peer on B must see the same lock file contents,
@@ -350,7 +359,7 @@ including Kubernetes observation delays, disk operations, image pulls and
 startup where applicable. Grace confirmation includes log polling. It is
 an upper bound on the grant times for a successful run.
 
-The holder and runner share the Linux monotonic clock on C. Only E40 opts
+The holder and runner share the Linux monotonic clock on C. E40 and E41 opt
 into per-transaction timestamps. The first verified I/O is the first
 write, fsync and read-back completion observed after the disks left A.
 The transfer gap spans the last verified completion before detach and
@@ -361,3 +370,63 @@ client page cache. One run cannot establish a recovery deadline.
 This is a coordinated test on healthy workers with a single disk host.
 The lab drives disk relocation explicitly. Abrupt node loss, automatic
 fencing and recovery from a storage outage are outside this test.
+
+### Unplanned worker loss
+
+E41 runs in a separate three-kernel lab. It starts the E40 workload with
+both locks held, a synced marker and the I/O sampler active on C. The
+runner terminates the QEMU process for A with SIGKILL while A is Ready.
+There is no cordon, Pod deletion request, guest shutdown or disk unplug
+before the fault.
+
+1. Match the executable, monitor socket argument and root disk argument
+   to the disposable guest. Signal it through a Linux pidfd to guard
+   against PID reuse. Confirm process exit and verify that both disk
+   images have released their writer locks. Stop on any failed check.
+2. Wait for Kubernetes to change A's Ready condition to False or Unknown.
+   Check the node and original exporter Pod UIDs. A missing heartbeat
+   alone cannot establish that the old writer has stopped.
+3. The lab removes A's disk label and applies
+   `node.kubernetes.io/out-of-service=nodeshutdown:NoExecute`. Wait for
+   Kubernetes to remove the old Pod. Reject any premature placement.
+   Recheck exclusive disk access, mount both original filesystems on B
+   and only then enable scheduling there.
+4. Apply the same identity, committed data, heartbeat, end-of-grace and
+   peer lock checks as E40. The post-grace heartbeat and peer marker
+   reads each allow up to 420 seconds for hard-mount recovery. The lab
+   keeps the original mount options.
+
+E41 milestones start at the signal request. The summary distinguishes VM
+exit, release of both disk locks, observed Kubernetes failure detection,
+the out-of-service intervention, Pod removal, placement and client
+recovery. Detection includes polling delay. The E40 timing definitions
+apply to the I/O gap, verified completion and grace confirmation.
+
+This exercises loss of a guest while the runner, backing storage and
+control plane survive. The lab supplies fencing evidence and applies the
+taint. Production clusters need their own fencing and volume recovery
+mechanisms. The test does not measure default eviction without intervention,
+power loss at the disk host or recovery from a network partition.
+
+#### Established TCP connections after VM loss
+
+The two E41 jobs run independently and enforce the same recovery checks.
+One observes the original client connections. The other tests a
+**lab-only socket reset**. After A is fenced and its Pod is gone, but
+before B receives the disks, the runner inspects conntrack on C and B.
+It matches established TCP flows to the export ClusterIP on ports 2049
+and 4045 whose reply tuple points to the dead Pod IP. The intervention
+uses `ss -K` with the exact client and Service addresses and ports. Each
+client must report a reset. No application reopens a file or retries a lock.
+
+This experiment requires host network administration on the disposable
+clients. The shipped conntrack agent only changes SYN_SENT timeouts.
+It cannot reset an established transport. A successful intervention
+does not establish that the original path is safe.
+
+When a grace summary fails validation, the job probes the original CSI
+peer while the holder has received no release request. It also checks
+the holder's file descriptors and tries both locks from a fresh mount on
+B directly to the new Pod IP. That diagnostic bypasses the old client
+transport. An acquisition indicates a loss of mutual exclusion. Neither
+probe can turn a failed reclaim into a passing run.
