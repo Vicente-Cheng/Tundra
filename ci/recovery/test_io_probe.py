@@ -38,6 +38,22 @@ device server:/other mounted on /other with fstype nfs statvers=1.1
                 "samples": 1, "write": 1, "fsync": 125000, "read": 1, "gap": 125202, "mountstats": [],
             })
 
+    def test_opt_in_trace_includes_the_previous_checkpoint(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            for name in ("trace-heartbeats", "checkpoint-0", "checkpoint-1"):
+                (root / name).touch()
+            ticks = iter(range(12))
+
+            def advance(_):
+                if (root / "heartbeat-1.json").exists():
+                    (root / "release").touch()
+
+            with patch("io_probe.time.sleep", advance), patch("io_probe.time.monotonic_ns", side_effect=ticks):
+                sample(root, root)
+            self.assertNotIn("verified_ns", json.loads((root / "heartbeat-0.json").read_text()))
+            self.assertEqual(json.loads((root / "heartbeat-1.json").read_text())["verified_ns"], [7, 11])
+
     def test_mismatch_never_signals_ready(self):
         with tempfile.TemporaryDirectory() as path, patch("io_probe.os.pread", return_value=b""):
             root = Path(path)

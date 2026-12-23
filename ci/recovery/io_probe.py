@@ -24,6 +24,7 @@ def sample(root, control=Path("/tmp")):
     count = 0
     peaks = {}
     sequence = 0
+    verified = None
     with (root / "heartbeat").open("xb+", buffering=0) as file:
         while not (control / "release").exists():
             # Only acknowledge a checkpoint after a fresh, verified transaction.
@@ -39,6 +40,8 @@ def sample(root, control=Path("/tmp")):
             if os.pread(file.fileno(), len(data), 0) != data:
                 raise RuntimeError("heartbeat data mismatch")
             done = time.monotonic_ns()
+            if verified is not None:
+                verified.append(done)
             if previous is None:
                 (control / "held").touch()
             else:
@@ -47,7 +50,13 @@ def sample(root, control=Path("/tmp")):
                                       ("read", done - synced), ("gap", done - previous)):
                     peaks[name] = max(peaks.get(name, 0), elapsed / 1e6)
                 if checkpoint:
-                    report = json.dumps({"samples": count, **peaks, "mountstats": mount_stats(root)})
+                    report = {"samples": count, **peaks, "mountstats": mount_stats(root)}
+                    if verified is not None:
+                        report["verified_ns"] = verified
+                    # E40 shares the runner clock. Include the checkpoint itself
+                    # so the next window cannot lose a gap at its boundary.
+                    verified = [done] if (control / "trace-heartbeats").exists() else None
+                    report = json.dumps(report)
                     print(f"Heartbeat {cycle}: {report}", flush=True)
                     tmp = control / "heartbeat.tmp"
                     tmp.write_text(report)
