@@ -5,6 +5,20 @@ import socket
 import subprocess
 import sys
 import time
+from pathlib import Path
+
+TIMEOUT = Path("/proc/sys/net/netfilter/nf_conntrack_tcp_timeout_syn_sent")
+EXPERIMENT = Path("/run/tundra-conntrack-experiment")
+
+
+def set_timeout(seconds):
+    if not EXPERIMENT.is_file() or seconds not in (120, 5):
+        raise ValueError("expected the disposable experiment guest and a known timeout")
+    TIMEOUT.write_text(f"{seconds}\n")
+    actual = int(TIMEOUT.read_text())
+    if actual != seconds:
+        raise RuntimeError("unexpected SYN_SENT timeout")
+    return actual
 
 
 def check(service):
@@ -13,6 +27,8 @@ def check(service):
         ["ss", "-Hnto", "dst", service, "and", "dport", "=", ":2049"], text=True
     ).splitlines()
     result = {"sockets": sockets}
+    if EXPERIMENT.is_file():
+        result["syn_sent_s"] = int(TIMEOUT.read_text())
     with socket.socket() as probe:
         probe.settimeout(2)
         start = time.monotonic_ns()
@@ -32,4 +48,7 @@ def check(service):
 
 
 if __name__ == "__main__":
-    print(json.dumps(check(sys.argv[1])))
+    if sys.argv[1] == "timeout":
+        print(set_timeout(int(sys.argv[2])))
+    else:
+        print(json.dumps(check(sys.argv[1])))

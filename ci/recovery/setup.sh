@@ -88,5 +88,10 @@ guest 'sudo systemd-run --unit=k3s-agent --property=Delegate=yes /usr/local/bin/
 kubectl wait --for=create node/tundra-agent --timeout=240s
 kubectl wait --for=condition=Ready nodes --all --timeout=180s
 kubectl get nodes -o wide
+if [[ ${TUNDRA_CONNTRACK_AB:-} == true ]]; then
+  # Only this disposable guest may run the timeout experiment.
+  guest 'test "$(cat /proc/sys/net/netfilter/nf_conntrack_tcp_timeout_syn_sent)" = 120 &&
+    sudo touch /run/tundra-conntrack-experiment'
+fi
 # Keep the guest key outside the workspace and artifact paths.
 echo "TUNDRA_RECOVERY_GUEST=$work" >> "$GITHUB_ENV"
