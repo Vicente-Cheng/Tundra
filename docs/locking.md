@@ -82,3 +82,9 @@ leaves both PVCs in place. Check for dependent clients and back up recovery
 records before manually removing a retained claim. The Helm ClusterRole
 adds PVC creation permission across namespaces. Restrict who can create
 or update exports and apply storage quotas where appropriate.
+
+## Long reconnect delays
+
+A client can still wait for an old Service mapping after NLM recovery.
+For Linux client nodes using IPv4 ClusterIP mounts, see the
+[optional scoped timeout policy](../examples/conntrack/) and its limitations.
