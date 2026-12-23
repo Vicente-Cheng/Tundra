@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '15 20 * * *' # 04:15 Asia/Taipei
   workflow_dispatch:
+    inputs:
+      conntrack:
+        description: Include the paired RC2 SYN_SENT timeout experiment
+        type: boolean
+        default: false
   pull_request:
     paths:
       - .github/workflows/nlm-stability.yml
@@ -27,9 +32,11 @@ jobs:
       matrix:
         exporter: [rc2, head]
         rounds: [10]
+        include: ${{ fromJSON((github.event_name == 'pull_request' || inputs.conntrack) && '[{"exporter":"rc2-conntrack","rounds":20}]' || '[]') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: ${{ matrix.exporter == 'rc2-conntrack' && 65 || 35 }}
     env:
+      TUNDRA_CONNTRACK_AB: ${{ matrix.exporter == 'rc2-conntrack' && 'true' || 'false' }}
       KUBECONFIG: ${{ github.workspace }}/bin/kubeconfig
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
