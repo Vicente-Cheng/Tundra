@@ -143,22 +143,28 @@ and TAP trace are specific to the disposable VM setup.
 
 #### Comparing conntrack timeouts
 
-The extra `rc2-conntrack` job runs on pull requests that trigger NLM
-stability. For a manual run, select **Include the paired RC2 SYN_SENT
-timeout experiment**. Scheduled runs keep the original two jobs.
+The `rc2-scoped` job runs on pull requests that trigger NLM stability.
+For a manual comparison, select **Include paired RC2 scoped and guest-wide
+SYN_SENT timeout experiments**. This also runs the original `rc2-conntrack`
+sysctl experiment on a separate disposable guest. Scheduled runs keep the
+original RC2 and head jobs.
 
-The experiment tests whether an unanswered SYN keeps reconnects mapped to
-a retired Pod. It changes only `nf_conntrack_tcp_timeout_syn_sent` on the
-disposable holder VM. This setting affects every TCP connection attempt
-in that network namespace. Five seconds is an experimental value. Applying
-it to shared nodes could expire mappings for unrelated traffic.
+The [node helper](../examples/conntrack/) installs a five-second SYN_SENT
+policy on the CSI holder VM for the export's IPv4 ClusterIP and TCP 2049.
+A separate network namespace first checks actual conntrack lifetimes for
+unanswered SYNs. The same address on TCP 4045 and another address on TCP
+2049 must retain the 120-second default. The global experiment changes the
+default across its entire guest and is only for comparison.
 
 - Keep one RC2 exporter configuration, mount and lock holder for ten pairs
   of restarts. Each pair uses 120 s and 5 s in alternating order
   (120, 5, 5, 120, repeated five times). Keep the three-second startup delay.
-- Require a 120 s initial value. Check the guest setting before each restart
-  and again after grace in `route.control.syn_sent_s`. Restore and verify
-  120 s in test cleanup. No persistent sysctl settings are written.
+- Both jobs require an initial 120 s default. The scoped job toggles the
+  policy and checks that the guest default stays at 120 s. Each enabled
+  cycle must increment the rule counter before the fresh control probe.
+  Compare `route.nft_before` and `route.control.nft_packets` (absent policy
+  is -1). Cleanup verifies removal. The global job restores its original
+  setting. Neither job writes persistent settings.
 - Compare peak fsync durations, gaps between verified writes, the time of
   the first SYN to the replacement and how often SYNs reached the old Pod
   after rollout readiness. The report counts affected cycles, including a
