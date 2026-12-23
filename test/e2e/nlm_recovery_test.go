@@ -83,7 +83,24 @@ func exerciseRecovery(export api.NFSExport, first, second string, rounds int) {
 		// Exclude mount setup and the initial exclusion probes.
 		GinkgoWriter.Printf("NLM baseline %s\n", checkpoint(0))
 	}
+	guest := os.Getenv("TUNDRA_RECOVERY_GUEST")
+	experiment := measureIO && os.Getenv("TUNDRA_CONNTRACK_AB") == "true"
+	if experiment {
+		Expect(guest).NotTo(BeEmpty())
+		Expect(rounds).To(Equal(20))
+		Expect(os.Getenv("TUNDRA_EXPORTER_IMAGE")).To(BeEmpty())
+		DeferCleanup(func() {
+			Expect(guestCommand(guest, "timeout", "120")).To(Equal("120"))
+			GinkgoWriter.Println("Restored guest SYN_SENT timeout to 120 seconds")
+		})
+	}
 	for i := range rounds {
+		if experiment {
+			// Reverse the order every pair on the same VM and CSI mount.
+			seconds := [...]string{"120", "5", "5", "120"}[i%4]
+			Expect(guestCommand(guest, "timeout", seconds)).To(Equal(seconds))
+			GinkgoWriter.Printf("E38 cycle %d guest SYN_SENT timeout %ss\n", i+1, seconds)
+		}
 		start := time.Now()
 		ready, grace, route := checkLockReclaim(export, clients)
 		reclaimed := time.Now()
@@ -92,7 +109,7 @@ func exerciseRecovery(export api.NFSExport, first, second string, rounds int) {
 		csi, host := probe("busy")
 		if measureIO {
 			// Use the VM host network, just like the CSI node plugin.
-			if guest := os.Getenv("TUNDRA_RECOVERY_GUEST"); guest != "" {
+			if guest != "" {
 				route.Control = checkGuestPath(guest, ip)
 			}
 			io := checkpoint(i + 1)
@@ -165,12 +182,20 @@ func checkGuestPath(guest, service string) json.RawMessage {
 	ip, err := netip.ParseAddr(service)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(ip.Is4()).To(BeTrue())
+	return json.RawMessage(guestCommand(guest, ip.String()))
+}
+
+// SSH forwards arguments through the remote shell. Only pass a parsed IPv4
+// address or the fixed timeout experiment arguments.
+func guestCommand(guest string, args ...string) string {
+	GinkgoHelper()
 	script, err := os.ReadFile("../../ci/recovery/guest.py")
 	Expect(err).NotTo(HaveOccurred())
-	return json.RawMessage(command(string(script), "timeout", "15", "ssh",
-		"-i", guest+"/id", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-		"-o", "UserKnownHostsFile="+guest+"/known_hosts", "ubuntu@192.168.241.2",
-		"sudo", "-n", "python3", "-", ip.String()))
+	ssh := []string{"15", "ssh",
+		"-i", guest + "/id", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+		"-o", "UserKnownHostsFile=" + guest + "/known_hosts", "ubuntu@192.168.241.2",
+		"sudo", "-n", "python3", "-"}
+	return command(string(script), "timeout", append(ssh, args...)...)
 }
 
 func checkLockReclaim(export api.NFSExport, clients int) (ready, grace time.Duration, route restartRoute) {

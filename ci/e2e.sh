@@ -125,7 +125,10 @@ release_created=true
 run_suite() {
   local limit=20m
   # Ten E38 cycles can each spend two minutes in fsync on a hard mount.
-  if [[ "$1" == independent-kernels ]]; then limit=28m; fi
+  if [[ "$1" == independent-kernels ]]; then
+    limit=28m
+    if [[ ${TUNDRA_CONNTRACK_AB:-} == true ]]; then limit=55m; fi
+  fi
   go test -tags=e2e -count=1 -timeout="$limit" -v ./test/e2e -ginkgo.v -ginkgo.label-filter="$1" -ginkgo.fail-on-empty
 }
 

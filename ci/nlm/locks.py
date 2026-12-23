@@ -84,5 +84,5 @@ if __name__ == "__main__":
         sys.exit(0)
     elif role != "peer":
         sys.exit(f"unknown role {role}")
-    # Keep the peer available through ten slow E38 checkpoints.
-    time.sleep(1800 if MEASURE_IO else 900)
+    # Keep the peer available through the 20-restart experiment.
+    time.sleep(3600 if MEASURE_IO else 900)
