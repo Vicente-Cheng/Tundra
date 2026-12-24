@@ -211,12 +211,47 @@ for B, retry against B's latest connections, or release the scheduling gate.
 Expose the phase and reason on the export and keep detailed evidence in the
 restricted operation record.
 
+### Replay the coordinator simulation
+
+From the repository root, use the [standalone Go model](../test/recovery/)
+to inspect the decisions for one recovery attempt. The command prints six
+synthetic traces and never contacts a cluster, resets sockets or attaches
+storage. The tests also run under the existing `go test ./...` CI step.
+
+```sh
+go run ./test/recovery
+go test -v ./test/recovery
+```
+
+B and C have mounts. D is enrolled but has verified absence, so it must
+reply without receiving a reset. The trace lists decisions in order. A
+reset decision records authorization only. The model still requires a
+separate receipt for both ports and a final check for old connections.
+
+| Scenario | Last phase | Result |
+| --- | --- | --- |
+| Offline member | Prepare | The deadline expires without authorizing resets. |
+| Impersonation | Prepare | C's reply claiming to be B is rejected. B can still reply. |
+| Lost receipt | Reset | The replacement leader cannot prove completion. Attachment stays blocked. |
+| Partial reset | Reset | An NFS receipt without an NLM receipt stops the attempt. |
+| Wrong lock | Reclaim | The grant count matches but the owner differs. Ordinary traffic stays closed. |
+| Restart and replay | Ready | The new leader reuses the journal and ignores a duplicate. All checks pass. |
+
+The simulator serializes events and models durable state with an in-memory
+journal shared across leader changes. A term and revision reject stale
+writers. Deadlines use logical ticks. The model treats authenticated sender
+identity, fencing proof, registrations, route probes and the server lock
+inventory as inputs. It checks their consistency but cannot authenticate a
+real node, prove storage exclusion or survive process loss. A blocked
+attempt is terminal in the simulator. A delayed valid receipt can still
+arrive before the deadline while the operation is waiting.
+
 ### Next validation steps
 
-1. Build a read-only coordinator simulation. Replay missing or forged replies,
-   stale epochs, duplicate work, a second leader, node reboot, late mounts,
-   Service and PVC replacement and proof expiry. Assert zero resets before
-   full preparation and zero successor grants after a partial reset.
+1. Exercise the same decisions against durable storage and an authenticated
+   provider simulator. Crash between intent, execution and acknowledgement.
+   Confirm that an unknown outcome cannot authorize attachment or a retry
+   against new sockets.
 2. In the three-kernel lab, interrupt each phase, reuse a socket tuple, lose
    an acknowledgement and try to start B early. Prove that an old writer
    returning from a partition cannot access either volume or serve clients.
