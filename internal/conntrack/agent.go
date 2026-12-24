@@ -20,7 +20,12 @@ import (
 
 const exportLabel = "storage.polr.io/export-uid"
 
-func addresses(exports []api.NFSExport, services []core.Service) []string {
+type managedService struct {
+	export  *api.NFSExport
+	service *core.Service
+}
+
+func managedServices(exports []api.NFSExport, services []core.Service) []managedService {
 	live := make(map[types.UID]*api.NFSExport)
 	for i := range exports {
 		e := &exports[i]
@@ -28,7 +33,7 @@ func addresses(exports []api.NFSExport, services []core.Service) []string {
 			live[e.UID] = e
 		}
 	}
-	var ips []string
+	var result []managedService
 	for i := range services {
 		s := &services[i]
 		ref := metav1.GetControllerOf(s)
@@ -48,10 +53,18 @@ func addresses(exports []api.NFSExport, services []core.Service) []string {
 		}
 		for _, port := range s.Spec.Ports {
 			if port.Port == 2049 && port.Protocol == core.ProtocolTCP {
-				ips = append(ips, ip.String())
+				result = append(result, managedService{e, s})
 				break
 			}
 		}
+	}
+	return result
+}
+
+func addresses(exports []api.NFSExport, services []core.Service) []string {
+	var ips []string
+	for _, m := range managedServices(exports, services) {
+		ips = append(ips, m.service.Spec.ClusterIP)
 	}
 	slices.Sort(ips)
 	return slices.Compact(ips)
