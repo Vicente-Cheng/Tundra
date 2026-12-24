@@ -492,3 +492,6 @@ The production agent never resets sockets. The lab knows both clients,
 owns the VM lifecycle and controls when B can attach the disks. An empty
 EndpointSlice, an expired lease or a node taint cannot supply those guarantees
 in a cluster. Results do not cover partitions or a returning old writer.
+
+The [fencing-aware recovery proposal](fenced-recovery.md) describes how a
+future coordinator could enforce these prerequisites across client nodes.
