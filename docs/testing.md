@@ -458,3 +458,37 @@ client page cache. One run cannot establish a recovery deadline.
 This is a coordinated test on healthy workers with a single disk host.
 The lab drives disk relocation explicitly. Abrupt node loss, automatic
 fencing and recovery from a storage outage are outside this test.
+
+### Fenced transport recovery
+
+E45 in [Callback safety](../.github/workflows/callback-safety.yml) compares
+resetting TCP 2049 only, TCP 4045 only and both ports on the original
+clients. E44 keeps the unassisted and original scoped-reset controls.
+Each case uses fresh guests. All cases require two successful reclaims,
+zero refusals, continued exclusion, verified I/O, a fresh GRANTED callback
+and acquisition by the peer after release. A failed grace check stops
+the case. A successful callback before the power cut cannot satisfy it.
+
+Before cutting power, the lab records each client's established sockets
+and both sides of their conntrack entries. It requires exactly one socket
+per port for the target ClusterIP and exporter Pod IP. The transfer runs
+only on a disposable GitHub-hosted runner with a private QEMU network.
+
+1. Pin the original exporter, Service, storage identities and client sockets.
+2. Verify the source VM has exited via its pidfd and both image writer
+   locks are released. Node readiness alone cannot establish fencing.
+3. Wait for removal of the old Pod and require no scheduled successor or
+   remaining Service endpoints. Recheck identities and both clients before
+   any reset. Each kernel must acknowledge destruction of the selected
+   socket by exact tuple and cookie. This protects against tuple reuse.
+4. Check the control export's NFS and NLM sockets on C. Attach the disks
+   to B only after successful checks. A partial reset aborts the transfer.
+   Operations on different clients are sequential and cannot be rolled back.
+5. Report grace, first verified I/O and post-transfer lock behavior separately.
+   The second export uses independent storage on B outside the callback
+   allowlist. Check its heartbeats, locks and release even on failure.
+
+The production agent never resets sockets. The lab knows both clients,
+owns the VM lifecycle and controls when B can attach the disks. An empty
+EndpointSlice, an expired lease or a node taint cannot supply those guarantees
+in a cluster. Results do not cover partitions or a returning old writer.
