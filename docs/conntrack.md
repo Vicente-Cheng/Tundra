@@ -76,3 +76,57 @@ connections keep their assigned timeouts. The next Pod reconciles the
 same table. If the agent is permanently disabled, confirm no agent is
 running, verify the rule comment `Tundra managed NFS SYN timeout v1`, and
 remove only that release's leftover table with `sudo nft delete table ip "$TABLE"`.
+
+## Experimental NLM callback SNAT
+
+A blocking NLM request can wait for a retry when Linux expects the server
+ClusterIP but receives GRANTED from an exporter Pod IP. On trusted client
+nodes the agent can rewrite the source of new inbound connections to local
+lockd. This option is independent of the server's locking API and **off by
+default**, including when reconnect timeouts are enabled.
+
+Use only with a trusted IPv4 dataplane that preserves the actual Pod source,
+delivers callbacks to the node's primary IPv4 address through one known
+interface, and supports nftables input NAT and reverse conntrack. Verify
+these properties first. Masqueraded traffic, host-network exporters, IPv6
+and other client addresses are unsupported. Require local rpcbind on UDP
+127.0.0.1:111 with NLM v4 registered over TCP on a port of at least 1024.
+The agent does not change routing, sysctls, exporter egress or mount options.
+
+Add the following to the client pool settings above. Substitute the actual
+ingress interface and existing trusted export namespaces.
+
+```sh
+--set conntrack.callbackSNAT.enabled=true \
+--set-string conntrack.callbackSNAT.ingressInterface=br0 \
+--set-json 'conntrack.callbackSNAT.namespaces=["storage"]'
+```
+
+The release adds a Role and RoleBinding in each listed namespace to list
+Pods and list/watch EndpointSlices. Listing Pods permits reading full Pod
+specifications there. Restrict who can change workloads, Services, slices
+and export resources. This rule trusts source addresses, **not RPC
+identities**. Any connection matching the tuple can appear to come from
+the ClusterIP. Never use this on networks accepting spoofed Pod traffic
+or with untrusted tenants.
+
+The agent checks the ready locking export, owned ClusterIP Service, NLM
+port, single controller-managed IPv4 slice and ready non-terminating Pod
+UID and IP. The input NAT rule matches the configured interface, Pod source,
+node destination and discovered TCP port. Inspect the logged
+`tundra_cb_<release ID>` table with `sudo nft -n list table ip "$TABLE"`.
+Check both the translation counter and the post-NAT SYN counter.
+
+Slice events trigger discovery. Each client also refreshes after four
+seconds, including a local port lookup and fresh Kubernetes lists.
+Discovery errors request immediate withdrawal. If updates stop, the
+source set expires 15 seconds after the last successful renewal.
+Changes are asynchronous and the reads are not an atomic Kubernetes
+snapshot. Rapid IP or port reuse can still match stale state. Established
+connections may retain their NAT mapping. No sockets are reset. This
+feature cannot guarantee recovery after a node failure.
+
+Disable `conntrack.callbackSNAT.enabled` and verify the callback table
+disappears after rollout. The reconnect table should remain. After a
+forced stop, inspect the comment `Tundra managed NLM callbacks v1` and
+confirm no agent owns that table before removing it manually.
