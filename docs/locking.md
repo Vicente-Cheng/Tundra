@@ -88,3 +88,12 @@ or update exports and apply storage quotas where appropriate.
 A client can still wait for an old Service mapping after NLM recovery.
 For Linux client nodes using IPv4 ClusterIP mounts, see the
 [opt-in DaemonSet](conntrack.md) or the [manual per-IP policy](../examples/conntrack/).
+
+## Abrupt node loss
+
+A replacement server can notify every recorded client and still grant a
+conflicting lock after grace. Treat an unverified reclaim as a risk to
+mutual exclusion. Neither persistent state nor the optional conntrack
+agent provides automatic fencing. See the [recovery design proposal](fenced-recovery.md)
+for the evidence required before resuming service and the limits of the
+[three-kernel experiment](testing.md#fenced-transport-recovery).
