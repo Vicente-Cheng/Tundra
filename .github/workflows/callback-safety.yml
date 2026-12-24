@@ -14,6 +14,10 @@ on:
       - ci/exporter-image.sh
       - examples/nfs-csi/**
       - internal/controller/resources.go
+      - internal/conntrack/**
+      - cmd/main.go
+      - charts/tundra/templates/conntrack.yaml
+      - charts/tundra/values.yaml
 
 permissions:
   contents: read
@@ -66,7 +70,7 @@ jobs:
             name: E44 / power loss without reset
           - scenario: reset
             name: E44 / power loss with scoped reset
-    name: ${{ matrix.name }}
+    name: Agent / ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -105,4 +109,9 @@ jobs:
             kubectl -n "$ns" get events --sort-by=.metadata.creationTimestamp | tail -30 || true
           done
           rpcinfo -p || true
+          kubectl -n tundra-system logs ds/tundra-conntrack --tail=60 || true
+          kubectl get endpointslices -A -o wide || true
           sudo nft list tables || true
+          for table in $(sudo nft list tables | awk '/^table ip tundra_cb_[a-f0-9]+$/ {print $3}'); do
+            sudo nft -n list table ip "$table" || true
+          done

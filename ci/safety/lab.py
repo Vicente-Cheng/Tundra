@@ -8,7 +8,7 @@ import sys
 import time
 
 from fixture import Export, LAB, OTHER, require, rpc_port, run, wait
-from policy import Policy
+from agent import Agent
 
 sys.path.insert(0, "ci/granted")
 sys.path.insert(0, "lab28/ci/failover")
@@ -28,7 +28,7 @@ def handoffs(policy, exports, api, held=0):
     time.sleep(max(0, max(e.warm for e in exports) - time.monotonic()))
     port = wait(rpc_port)
     bindings = [e.binding for e in exports]
-    policy.apply(bindings, port)
+    policy.expect(bindings, port)
     expected = [0] * len(exports)
     pending = {}
     with ExitStack() as stack:
@@ -80,10 +80,10 @@ def multiple(policy, primary):
         export.mount("holder")
         export.mount("peer")
     old = handoffs(policy, exports, "flock")
-    policy.apply([], old)
     for export in exports:
         run(*export.k, "delete", "pod/holder", "--timeout=90s", timeout=100)
     wait(lambda: rpc_port() is None)
+    policy.expect([], old)
     new = 43081 if old != 43081 else 43082
     key = "fs.nfs.nlm_tcpport"
     previous = run("sysctl", "-n", key)
@@ -94,8 +94,8 @@ def multiple(policy, primary):
         require(wait(rpc_port) == new, "kernel did not register the new TCP port")
         summary(f"Rotated the registered client lockd TCP port from {old} to {new}")
         handoffs(policy, exports, "fcntl")
-        policy.apply([primary.binding], new)
         exports[1].delete()
+        policy.expect([primary.binding], new)
         handoffs(policy, [primary], "flock")
     finally:
         run("sudo", "sysctl", "-w", f"{key}={previous}")
@@ -115,12 +115,10 @@ def recover(policy, export, scenario):
     holder("until test -f /tmp/held; do sleep 1; done")
     probe("busy")
     check_clients(run(*k, "logs", export.server, "-c", "arcticwolf"), "recorded,")
-    port = handoffs(policy, [export], "flock", held=2)
+    handoffs(policy, [export], "flock", held=2)
     probe("busy")
     original = identity(export.uid)
     holder("touch /tmp/trace-heartbeats /tmp/checkpoint-0; until test -s /tmp/heartbeat-0.json; do sleep 1; done")
-    # Revoke before a known transition. Do not model this as failure detection.
-    policy.apply([], port)
     if scenario == "restart":
         pod, = export.get("pods", "-l", f"storage.polr.io/export-uid={export.uid}")["items"]
         run(*k, "delete", "pod/" + pod["metadata"]["name"])
@@ -148,16 +146,17 @@ def recover(policy, export, scenario):
 def main(scenario):
     require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "disposable lab required")
     require(scenario in ("multi", "planned", "restart", "loss", "reset"), "unknown scenario")
-    policy = Policy()
-    primary = Export(LAB)
+    policy = Agent(scenario == "multi")
     try:
+        primary = Export(LAB)
         if scenario == "multi":
             multiple(policy, primary)
         else:
             recover(policy, primary, scenario)
+        primary.delete()
+        policy.expect([], None)
     finally:
-        policy.close()
-    primary.delete()
+        policy.disable()
     subprocess.run([sys.executable, "ci/failover/disks.py", "detach", primary.node], check=True)
 
 
