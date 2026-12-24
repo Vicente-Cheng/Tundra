@@ -9,10 +9,12 @@ import time
 
 from fixture import Export, LAB, OTHER, require, rpc_port, run, wait
 from agent import Agent
+import fenced
 
 sys.path.insert(0, "ci/granted")
 sys.path.insert(0, "lab28/ci/failover")
 from handoff import check_result, client, state
+import transfer
 from transfer import check_grace, identity
 from clients import check_clients
 
@@ -101,7 +103,7 @@ def multiple(policy, primary):
         run("sudo", "sysctl", "-w", f"{key}={previous}")
 
 
-def recover(policy, export, scenario):
+def recover(policy, export, scenario, control=None):
     k, address = export.k, export.address
 
     def holder(script):
@@ -127,6 +129,11 @@ def recover(policy, export, scenario):
         wait(lambda: check_grace(run(*k, "logs", export.server, "-c", "arcticwolf")))
         holder("touch /tmp/checkpoint-1; until test -s /tmp/heartbeat-1.json; do sleep 1; done")
         node = "server-a"
+    elif scenario in fenced.PORTS:
+        times = fenced.transfer(transfer, export, control, scenario)
+        summary(f"E45 {scenario} first verified I/O at {times['first verified I/O']:.1f} ms, "
+                f"grace confirmed at {times['grace confirmed']:.1f} ms after power loss")
+        node = "server-b"
     else:
         mode = "E40" if scenario == "planned" else "E41"
         subprocess.run([sys.executable, "-u", "lab28/ci/failover/transfer.py", export.uid, mode],
@@ -145,12 +152,15 @@ def recover(policy, export, scenario):
 
 def main(scenario):
     require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "disposable lab required")
-    require(scenario in ("multi", "planned", "restart", "loss", "reset"), "unknown scenario")
+    require(scenario in ("multi", "planned", "restart", "loss", "reset", *fenced.PORTS), "unknown scenario")
     policy = Agent(scenario == "multi")
     try:
         primary = Export(LAB)
         if scenario == "multi":
             multiple(policy, primary)
+        elif scenario in fenced.PORTS:
+            with fenced.isolated_export() as control:
+                recover(policy, primary, scenario, control)
         else:
             recover(policy, primary, scenario)
         primary.delete()

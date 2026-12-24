@@ -60,11 +60,11 @@ def preserve_source(binding, node):
 
 
 class Export:
-    def __init__(self, namespace):
+    def __init__(self, namespace, node="server-a"):
         self.ns = namespace
         self.k = ["kubectl", "-n", namespace]
         if namespace == OTHER:
-            self.local_storage()
+            self.local_storage(node)
         self.create({"apiVersion": "storage.polr.io/v1alpha1", "kind": "NFSExport",
                      "metadata": {"name": "shared-files"},
                      "spec": {"source": {"persistentVolumeClaim": {"claimName": "data"}},
@@ -75,7 +75,7 @@ class Export:
         self.uid = export["metadata"]["uid"]
         self.address = export["status"]["endpoint"]["server"]
         self.server = "deploy/nfs-" + self.uid
-        self.refresh("server-a")
+        self.refresh(node)
         manifest = run("python3", "examples/nfs-csi/render.py", self.ns, "shared-files", "shared")
         run(*self.k, "create", "-f", "-", data=manifest)
         run(*self.k, "create", "configmap", "client", "--from-file=ci/nlm/locks.py",
@@ -90,13 +90,13 @@ class Export:
     def create(self, obj):
         run(*self.k, "create", "-f", "-", data=json.dumps(obj))
 
-    def local_storage(self):
+    def local_storage(self, node):
         for item in yaml.safe_load_all(Path("ci/nlm/server.yaml").read_text()):
             if item["kind"] == "PersistentVolumeClaim":
                 self.create(item)
-        # Bind both local-path claims on A before reconciling the second export.
+        # Bind both local-path claims on the selected node before reconciling the second export.
         self.create({"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "seed"},
-                     "spec": {"nodeSelector": {"kubernetes.io/hostname": "server-a"},
+                     "spec": {"nodeSelector": {"kubernetes.io/hostname": node},
                               "restartPolicy": "Never", "automountServiceAccountToken": False,
                               "containers": [{"name": "seed", "command": ["chmod", "0777", "/data"],
                                               "image": yaml.safe_load(Path("ci/nlm/client.yaml").read_text())

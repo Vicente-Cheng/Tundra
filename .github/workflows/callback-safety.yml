@@ -70,6 +70,12 @@ jobs:
             name: E44 / power loss without reset
           - scenario: reset
             name: E44 / power loss with scoped reset
+          - scenario: nfs
+            name: E45 / fenced NFS reset only
+          - scenario: nlm
+            name: E45 / fenced NLM reset only
+          - scenario: both
+            name: E45 / fenced NFS and NLM reset
     name: Agent / ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
