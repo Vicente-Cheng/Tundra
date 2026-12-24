@@ -14,3 +14,8 @@ conntrack:
   # Additional node labels for the client pool. Linux is always required.
   nodeSelector: {}
   tolerations: []
+  # Experimental. Require a trusted ingress interface and existing export namespaces.
+  callbackSNAT:
+    enabled: false
+    ingressInterface: ""
+    namespaces: []

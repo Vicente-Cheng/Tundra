@@ -61,6 +61,7 @@ assert pod["nodeSelector"] == {"kubernetes.io/os": "linux", "pool": "clients"}
 agent, = pod["containers"]
 assert agent["image"] == "example.org/tundra:test"
 assert agent["args"][0].startswith("--conntrack-agent=")
+assert len(agent["args"]) == 1 and "Role" not in objects and "RoleBinding" not in objects
 security = agent["securityContext"]
 assert security["capabilities"] == {"drop": ["ALL"], "add": ["NET_ADMIN"]}
 assert security["readOnlyRootFilesystem"] and not security["allowPrivilegeEscalation"]
@@ -74,4 +75,34 @@ assert role["rules"] == [
     {"apiGroups": ["storage.polr.io"], "resources": ["nfsexports"], "verbs": ["list", "watch"]},
     {"apiGroups": [""], "resources": ["services"], "verbs": ["list", "watch"]},
 ]
+PY
+
+callbacks=(--set conntrack.callbackSNAT.enabled=true)
+for options in "" "conntrack.enabled=true" "conntrack.enabled=true,conntrack.callbackSNAT.ingressInterface=br0"; do
+  if helm template smoke "$archive" "${callbacks[@]}" --set "$options" >/dev/null 2>&1; then
+    echo "Accepted incomplete callback SNAT configuration" >&2
+    exit 1
+  fi
+done
+helm template smoke "$archive" -n tundra-check "${callbacks[@]}" --set conntrack.enabled=true \
+  --set-string conntrack.callbackSNAT.ingressInterface=br0 \
+  --set-json 'conntrack.callbackSNAT.namespaces=["one","two"]' \
+  --show-only templates/conntrack.yaml > bin/callback.yaml
+kubeconform -strict -summary -kubernetes-version 1.37.0 bin/callback.yaml
+python3 - <<'PY'
+import yaml
+with open("bin/callback.yaml") as f:
+    objects = list(yaml.safe_load_all(f))
+ds, = (o for o in objects if o["kind"] == "DaemonSet")
+agent, = ds["spec"]["template"]["spec"]["containers"]
+assert agent["args"][1:] == ["--callback-interface=br0", "--callback-node-ip=$(NODE_IP)",
+                             "--callback-namespaces=one,two"]
+assert agent["env"][0]["valueFrom"]["fieldRef"]["fieldPath"] == "status.hostIP"
+for kind in ("Role", "RoleBinding"):
+    assert [o["metadata"]["namespace"] for o in objects if o["kind"] == kind] == ["one", "two"]
+for role in (o for o in objects if o["kind"] == "Role"):
+    assert role["rules"] == [
+        {"apiGroups": ["discovery.k8s.io"], "resources": ["endpointslices"], "verbs": ["list", "watch"]},
+        {"apiGroups": [""], "resources": ["pods"], "verbs": ["list"]},
+    ]
 PY

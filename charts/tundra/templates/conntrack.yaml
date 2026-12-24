@@ -1,3 +1,14 @@
+{{- $cb := (.Values.conntrack | default dict).callbackSNAT | default dict }}
+{{- $enabled := eq ($cb.enabled | default false) true }}
+{{- if $enabled }}
+{{- if not .Values.conntrack.enabled }}{{ fail "callbackSNAT requires conntrack.enabled" }}{{ end }}
+{{- if or (not (regexMatch "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$" ($cb.ingressInterface | default ""))) (eq $cb.ingressInterface "lo") }}
+{{- fail "set callbackSNAT.ingressInterface to one trusted ingress interface" }}
+{{- end }}
+{{- if or (not (kindIs "slice" $cb.namespaces)) (empty $cb.namespaces) (ne (len $cb.namespaces) (len (uniq $cb.namespaces))) }}
+{{- fail "callbackSNAT requires a list of distinct trusted namespaces" }}
+{{- end }}
+{{- end }}
 {{- if and .Values.conntrack (eq .Values.conntrack.enabled true) }}
 {{- $name := printf "%s-conntrack" .Release.Name }}
 {{- $role := printf "%s-conntrack" (include "tundra.clusterRole" .) }}
@@ -35,6 +46,42 @@ subjects:
   - kind: ServiceAccount
     name: {{ $name }}
     namespace: {{ .Release.Namespace }}
+{{- if $enabled }}
+{{- range $ns := $cb.namespaces }}
+{{- if or (gt (len $ns) 63) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $ns)) }}
+{{- fail "invalid callbackSNAT namespace" }}
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $role }}
+  namespace: {{ $ns | quote }}
+  labels: {{- include "tundra.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $role }}
+  namespace: {{ $ns | quote }}
+  labels: {{- include "tundra.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $role }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: DaemonSet
@@ -71,7 +118,18 @@ spec:
         - name: conntrack
           image: {{ required "controller.image is required" .Values.controller.image | quote }}
           imagePullPolicy: {{ .Values.controller.imagePullPolicy }}
-          args: ["--conntrack-agent={{ $id }}"]
+          args:
+            - "--conntrack-agent={{ $id }}"
+            {{- if $enabled }}
+            - "--callback-interface={{ $cb.ingressInterface }}"
+            - "--callback-node-ip=$(NODE_IP)"
+            - "--callback-namespaces={{ join "," $cb.namespaces }}"
+          env:
+            - name: NODE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+            {{- end }}
           readinessProbe:
             exec:
               command: ["/usr/sbin/nft", "-n", "list", "set", "ip", "tundra_auto_{{ $id }}", "services"]
