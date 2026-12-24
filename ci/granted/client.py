@@ -36,7 +36,8 @@ if __name__ == "__main__":
     root = Path("/data")
     with redirect_stdout(sys.stderr):
         check_mount(root, address)
-    path = root / api
+    # Keep callback traffic separate from the recovery holder's two files.
+    path = root / ("handoff-" + api)
     if role == "holder":
         path.write_text(address)
     with path.open("r+") as file:
