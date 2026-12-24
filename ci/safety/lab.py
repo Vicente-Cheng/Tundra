@@ -1,0 +1,165 @@
+"""E43 concurrent exports and lockd rotation. E44 live CSI recovery and handoff."""
+
+from contextlib import ExitStack
+import os
+import select
+import subprocess
+import sys
+import time
+
+from fixture import Export, LAB, OTHER, require, rpc_port, run, wait
+from policy import Policy
+
+sys.path.insert(0, "ci/granted")
+sys.path.insert(0, "lab28/ci/failover")
+from handoff import check_result, client, state
+from transfer import check_grace, identity
+from clients import check_clients
+
+
+def summary(message):
+    print(message, flush=True)
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
+        print("- " + message, file=output)
+
+
+def handoffs(policy, exports, api, held=0):
+    """Queue all requests before releasing any. Reverse order for POSIX locks."""
+    time.sleep(max(0, max(e.warm for e in exports) - time.monotonic()))
+    port = wait(rpc_port)
+    bindings = [e.binding for e in exports]
+    policy.apply(bindings, port)
+    expected = [0] * len(exports)
+    pending = {}
+    with ExitStack() as stack:
+        for i, export in enumerate(exports):
+            require(export.snapshot() == (export.binding, export.node), "stale callback endpoint")
+            k, addr = export.k, export.address
+            before = state(k, held, 0, export.server)
+            owner = stack.enter_context(client(k, "holder", api, addr, pod="peer"))
+            owner.run("take")
+            waiter = stack.enter_context(client(k, "waiter", api, addr, pod="holder"))
+            waiter.run("busy")
+            waiter.send("wait")
+            state(k, held + 1, 1, export.server)
+            pending[i] = owner, waiter, before
+        policy.check(*expected)
+        for i in sorted(pending, reverse=api == "fcntl"):
+            for index, (_, other, _) in pending.items():
+                require(not select.select([other.process.stdout], [], [], 0)[0], "early wakeup")
+                e = exports[index]
+                state(e.k, held + 1, 1, e.server)
+            export = exports[i]
+            owner, waiter, before = pending.pop(i)
+            start = time.monotonic()
+            owner.send("release")
+            waiter.expect("wait", timeout=50)
+            elapsed = time.monotonic() - start
+            owner.expect("release")
+            owner.run("busy")
+            state(export.k, held + 1, 0, export.server)
+            waiter.run("release")
+            owner.run("take")
+            owner.run("release")
+            after = state(export.k, held, 0, export.server)
+            delta = {key: value - before[key] for key, value in after.items()}
+            print(export.ns, api, elapsed, delta)
+            check_result(True, delta, elapsed)
+            expected[i] = 1
+            policy.check(*expected)
+            require(export.snapshot() == (export.binding, export.node) and rpc_port() == port,
+                    "endpoint changed during handoff")
+            summary(f"{export.ns} on {export.node} {api} to {export.address} via lockd {port} "
+                    f"acknowledged in {elapsed * 1000:.1f} ms")
+    return port
+
+
+def multiple(policy, primary):
+    exports = [primary, Export(OTHER)]
+    for export in exports:
+        export.mount("holder")
+        export.mount("peer")
+    old = handoffs(policy, exports, "flock")
+    policy.apply([], old)
+    for export in exports:
+        run(*export.k, "delete", "pod/holder", "--timeout=90s", timeout=100)
+    wait(lambda: rpc_port() is None)
+    new = 43081 if old != 43081 else 43082
+    key = "fs.nfs.nlm_tcpport"
+    previous = run("sysctl", "-n", key)
+    try:
+        run("sudo", "sysctl", "-w", f"{key}={new}")
+        for export in exports:
+            export.mount("holder")
+        require(wait(rpc_port) == new, "kernel did not register the new TCP port")
+        summary(f"Rotated the registered client lockd TCP port from {old} to {new}")
+        handoffs(policy, exports, "fcntl")
+        policy.apply([primary.binding], new)
+        exports[1].delete()
+        handoffs(policy, [primary], "flock")
+    finally:
+        run("sudo", "sysctl", "-w", f"{key}={previous}")
+
+
+def recover(policy, export, scenario):
+    k, address = export.k, export.address
+
+    def holder(script):
+        return run(*k, "exec", "holder", "--", "timeout", "120", "sh", "-ec", script, timeout=135)
+
+    def probe(mode):
+        print(run(*k, "exec", "peer", "--", "python3", "/test/locks.py", mode, "/data", address, timeout=150))
+
+    export.mount("holder", recovery=True)
+    export.mount("peer", recovery=True)
+    holder("until test -f /tmp/held; do sleep 1; done")
+    probe("busy")
+    check_clients(run(*k, "logs", export.server, "-c", "arcticwolf"), "recorded,")
+    port = handoffs(policy, [export], "flock", held=2)
+    probe("busy")
+    original = identity(export.uid)
+    holder("touch /tmp/trace-heartbeats /tmp/checkpoint-0; until test -s /tmp/heartbeat-0.json; do sleep 1; done")
+    # Revoke before a known transition. Do not model this as failure detection.
+    policy.apply([], port)
+    if scenario == "restart":
+        pod, = export.get("pods", "-l", f"storage.polr.io/export-uid={export.uid}")["items"]
+        run(*k, "delete", "pod/" + pod["metadata"]["name"])
+        run(*k, "rollout", "status", export.server, "--timeout=240s", timeout=250)
+        export.ready()
+        wait(lambda: check_grace(run(*k, "logs", export.server, "-c", "arcticwolf")))
+        holder("touch /tmp/checkpoint-1; until test -s /tmp/heartbeat-1.json; do sleep 1; done")
+        node = "server-a"
+    else:
+        mode = "E40" if scenario == "planned" else "E41"
+        subprocess.run([sys.executable, "-u", "lab28/ci/failover/transfer.py", export.uid, mode],
+                       check=True, env={**os.environ, "TUNDRA_RESET_STALE": str(scenario == "reset").lower()})
+        node = "server-b"
+    require(identity(export.uid) == original, "CSI clients, mounts or export identity changed")
+    export.refresh(node)
+    probe("busy")
+    handoffs(policy, [export], "fcntl", held=2)
+    probe("busy")
+    holder("touch /tmp/release; until test -f /tmp/released; do sleep 1; done")
+    probe("free")
+    state(k, 0, 0, export.server)
+    summary(f"{scenario} retained both original locks until release and verified a new callback")
+
+
+def main(scenario):
+    require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "disposable lab required")
+    require(scenario in ("multi", "planned", "restart", "loss", "reset"), "unknown scenario")
+    policy = Policy()
+    primary = Export(LAB)
+    try:
+        if scenario == "multi":
+            multiple(policy, primary)
+        else:
+            recover(policy, primary, scenario)
+    finally:
+        policy.close()
+    primary.delete()
+    subprocess.run([sys.executable, "ci/failover/disks.py", "detach", primary.node], check=True)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])
