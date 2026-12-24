@@ -3,6 +3,7 @@ package conntrack
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/netip"
@@ -134,7 +135,7 @@ func observe(ctx context.Context, c client.WithWatch, selector client.ListOption
 }
 
 // Run owns one release's table for the lifetime of this DaemonSet Pod.
-func Run(ctx context.Context, c client.WithWatch, id string) error {
+func Run(ctx context.Context, c client.WithWatch, id string, cfg CallbackConfig) error {
 	p, err := newPolicy(id)
 	if err != nil {
 		return err
@@ -142,6 +143,15 @@ func Run(ctx context.Context, c client.WithWatch, id string) error {
 	selector, err := labels.Parse(exportLabel)
 	if err != nil {
 		return err
+	}
+	var done chan error
+	if cfg != (CallbackConfig{}) {
+		if err := cfg.validate(); err != nil {
+			return err
+		}
+		cb := callbacks{policy: policy{table: "tundra_cb_" + id, run: p.run}, cfg: cfg}
+		done = make(chan error, 1)
+		go func() { done <- cb.manage(ctx, c) }()
 	}
 	log.Printf("managing IPv4 NFS reconnects in table %s", p.table)
 	for ctx.Err() == nil {
@@ -155,5 +165,9 @@ func Run(ctx context.Context, c client.WithWatch, id string) error {
 	}
 	cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return p.apply(cleanup, nil, true)
+	err = p.apply(cleanup, nil, true)
+	if done != nil {
+		return errors.Join(err, <-done)
+	}
+	return err
 }

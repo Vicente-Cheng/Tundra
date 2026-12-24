@@ -33,20 +33,28 @@ func nft(ctx context.Context, batch string, args ...string) (string, error) {
 	return string(out), nil
 }
 
-func (p policy) apply(ctx context.Context, ips []string, remove bool) error {
+func (p policy) owned(ctx context.Context, signature string) (bool, error) {
 	tables, err := p.run(ctx, "", "list", "tables")
 	if err != nil {
-		return err
+		return false, err
 	}
 	exists := slices.Contains(strings.Split(tables, "\n"), "table ip "+p.table)
 	if exists {
 		current, err := p.run(ctx, "", "list", "table", "ip", p.table)
 		if err != nil {
-			return err
+			return false, err
 		}
-		if !strings.Contains(current, marker) {
-			return fmt.Errorf("refusing to change unrelated table %s", p.table)
+		if !strings.Contains(current, signature) {
+			return false, fmt.Errorf("refusing to change unrelated table %s", p.table)
 		}
+	}
+	return exists, nil
+}
+
+func (p policy) apply(ctx context.Context, ips []string, remove bool) error {
+	exists, err := p.owned(ctx, marker)
+	if err != nil {
+		return err
 	}
 	if remove {
 		if exists {
