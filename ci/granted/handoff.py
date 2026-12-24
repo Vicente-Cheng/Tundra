@@ -41,8 +41,8 @@ class Client:
 
 
 @contextmanager
-def client(k, role, api, address):
-    with subprocess.Popen([*k, "exec", "-i", role, "--", "python3", "-u",
+def client(k, role, api, address, pod=None):
+    with subprocess.Popen([*k, "exec", "-i", pod or role, "--", "python3", "-u",
                            "/test/client.py", role, api, address],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
         try:
@@ -57,16 +57,16 @@ def client(k, role, api, address):
                 proc.kill()
 
 
-def metrics(k):
-    raw = subprocess.check_output([*k, "exec", "deploy/nlm", "--", "./target/release/arcticwolfctl",
+def metrics(k, exporter="deploy/nlm"):
+    raw = subprocess.check_output([*k, "exec", exporter, "--", "./target/release/arcticwolfctl",
                                    "--socket", "/tmp/admin.sock", "--json", "metrics"], timeout=12)
     return json.loads(raw)
 
 
-def state(k, held, waiting):
+def state(k, held, waiting, exporter="deploy/nlm"):
     deadline = time.monotonic() + 10
     while True:
-        values = metrics(k)
+        values = metrics(k, exporter)
         locks = values["nlm_locks"]
         if (locks["held"], locks["waiters"]) == (held, waiting):
             print("NLM locks", locks)

@@ -125,6 +125,41 @@ It cannot distinguish multiple service identities for a shared backend.
 Pod churn, address reuse, existing conntrack entries, restarts and concurrent
 exports require separate validation before considering an agent change.
 
+#### Callback safety and lifecycle
+
+[Callback safety](../.github/workflows/callback-safety.yml) tests a temporary
+nftables input table on C. It builds the controller from a separate source
+archive with only the private ArcticWolf metrics socket enabled. The image
+stays on the disposable runner. Each VM lab uses the same exporter digest
+and the transfer helpers pinned from #28.
+
+E43 exercises two kinds of reuse.
+
+* Two isolated network namespaces use real TCP sockets. Withdraw a mapping
+  during an established exchange, then remove and reassign the sender IP.
+  New connections must see the original IP until a new mapping is installed.
+  Move the listener port, check both ports, delete the table and connect again.
+  This controls address reuse independently of Kubernetes IP allocation.
+* Two NFSExports have separate PVCs, keys and ClusterIPs. Queue blocking
+  requests on both before releasing either. Check each server and translation
+  counter after each handoff. Unmount both CSI clients on C, wait for lockd
+  to unregister, change its TCP port and verify the new RPC registration.
+  Remount and reverse the release order. Remove one export and retest the other.
+
+E44 keeps the holder on C and peer on B through an exporter restart, a
+planned A to B transfer or a fenced power cut with and without scoped
+socket resets. Two original locks and the I/O sampler stay active. Separate
+files exercise callbacks to C before and after the transition. A failed
+grace check stops the test before the second handoff. The power cut and
+disk transfer are limited to the disposable QEMU lab.
+
+The harness supplies the transition signal and withdraws rules before the
+event. It requires a new Pod UID and IP before installing a fresh snapshot.
+These checks cover coordinated updates. They do not model discovery lag,
+a blocked request spanning failover or automatic fencing. Existing connections
+may retain their conntrack mapping after rule removal. Never apply this
+lab policy to a user cluster.
+
 ### Independent kernel recovery
 
 [NLM stability](../.github/workflows/nlm-stability.yml) runs E38 daily at
