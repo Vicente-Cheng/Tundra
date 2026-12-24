@@ -5,7 +5,7 @@ set -euo pipefail
 scenario=$1
 api=$2
 [[ $api == flock || $api == fcntl ]]
-[[ $scenario =~ ^E42-[ABC]$ ]]
+[[ $scenario =~ ^E42-[ABCD]$ ]]
 ns="granted-$api"
 k() { kubectl -n "$ns" "$@"; }
 image=$(ci/exporter-image.sh)
@@ -81,6 +81,35 @@ port=$("${guest[@]}" "ubuntu@$waiter" 'rpcinfo -p' |
 echo "Waiter lockd $waiter:$port"
 # ArcticWolf avoids callbacks to ambiguous waiters during its first 35 seconds.
 while (( SECONDS - ready < 40 )); do sleep 1; done
+# Only E42-D changes what B's local lock manager sees. SSH passes
+# arguments through a remote shell, so restrict them before sending.
+callback() {
+  "${guest[@]}" "ubuntu@$waiter" sudo python3 - "$1" "$pod_ip" "$ip" "$port" < ci/granted/callback.py
+}
+installed=false
+cleanup() {
+  if [[ -n ${capture:-} ]]; then stop_capture; fi
+  if [[ $installed == true ]]; then
+    callback verify || true
+    callback remove
+  fi
+}
+trap cleanup EXIT
+if [[ $scenario == E42-D ]]; then
+  [[ $ip =~ ^10\.43\.[0-9]+\.[0-9]+$ ]]
+  "${guest[@]}" "ubuntu@$waiter" 'command -v nft >/dev/null || sudo apt-get install -y -qq nftables'
+  callback install
+  installed=true
+  # The same lockd port, reached from C instead of the exporter.
+  python3 - "$waiter" "$port" <<'PYTHON'
+import socket
+import sys
+
+with socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=5,
+                              source_address=("192.168.241.1", 0)):
+    pass
+PYTHON
+fi
 trace="$TUNDRA_LAB/$api.syn"
 sudo -n timeout 140 tcpdump -nn -tt -l -i tundra3 -s 96 \
   "ip and dst host $waiter and tcp dst port $port and tcp[tcpflags] & tcp-syn != 0" > "$trace" &
@@ -88,14 +117,19 @@ capture=$!
 stop_capture() {
   sudo -n kill -TERM "$capture" 2>/dev/null || true
   wait "$capture" || true
+  capture=
   cat "$trace"
 }
-trap stop_capture EXIT
 sleep 1
 sudo -n kill -0 "$capture"
 python3 -u ci/granted/handoff.py "$ns" "$scenario" "$api" "$target"
 sleep 1 # Let tcpdump drain the capture buffer.
 stop_capture
+if [[ $installed == true ]]; then
+  callback verify
+  callback remove
+  installed=false
+fi
 trap - EXIT
 [[ $(exporter) == "$original" ]]
 k logs deployment/nlm | grep -F "NLM client $waiter " | grep -F 'recorded,'

@@ -45,6 +45,8 @@ jobs:
             name: ClusterIP
           - scenario: E42-C
             name: ClusterIP polling control
+          - scenario: E42-D
+            name: ClusterIP with scoped callback SNAT
     name: ${{ matrix.scenario }} / ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
