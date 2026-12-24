@@ -91,7 +91,6 @@ class Export:
         run(*self.k, "create", "-f", "-", data=json.dumps(obj))
 
     def local_storage(self):
-        run("kubectl", "create", "namespace", self.ns)
         for item in yaml.safe_load_all(Path("ci/nlm/server.yaml").read_text()):
             if item["kind"] == "PersistentVolumeClaim":
                 self.create(item)

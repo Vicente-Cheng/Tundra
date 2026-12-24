@@ -44,6 +44,10 @@ func init() {
 func main() {
 	var agentID string
 	flag.StringVar(&agentID, "conntrack-agent", "", "Run the node conntrack agent for this release ID.")
+	var callbacks conntrack.CallbackConfig
+	flag.StringVar(&callbacks.Interface, "callback-interface", "", "Trusted NLM callback ingress interface.")
+	flag.StringVar(&callbacks.NodeIP, "callback-node-ip", "", "IPv4 destination for NLM callbacks.")
+	flag.StringVar(&callbacks.Namespaces, "callback-namespaces", "", "Comma-separated trusted callback namespaces.")
 	var metricsAddr string
 	var metricsCertPath, metricsCertName, metricsCertKey string
 	var webhookCertPath, webhookCertName, webhookCertKey string
@@ -80,7 +84,7 @@ func main() {
 	if agentID != "" {
 		c, err := client.NewWithWatch(ctrl.GetConfigOrDie(), client.Options{Scheme: scheme})
 		if err == nil {
-			err = conntrack.Run(ctrl.SetupSignalHandler(), c, agentID)
+			err = conntrack.Run(ctrl.SetupSignalHandler(), c, agentID, callbacks)
 		}
 		if err != nil {
 			setupLog.Error(err, "conntrack agent failed")

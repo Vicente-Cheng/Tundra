@@ -3,6 +3,7 @@ package conntrack
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/netip"
@@ -20,7 +21,12 @@ import (
 
 const exportLabel = "storage.polr.io/export-uid"
 
-func addresses(exports []api.NFSExport, services []core.Service) []string {
+type managedService struct {
+	export  *api.NFSExport
+	service *core.Service
+}
+
+func managedServices(exports []api.NFSExport, services []core.Service) []managedService {
 	live := make(map[types.UID]*api.NFSExport)
 	for i := range exports {
 		e := &exports[i]
@@ -28,7 +34,7 @@ func addresses(exports []api.NFSExport, services []core.Service) []string {
 			live[e.UID] = e
 		}
 	}
-	var ips []string
+	var result []managedService
 	for i := range services {
 		s := &services[i]
 		ref := metav1.GetControllerOf(s)
@@ -48,10 +54,18 @@ func addresses(exports []api.NFSExport, services []core.Service) []string {
 		}
 		for _, port := range s.Spec.Ports {
 			if port.Port == 2049 && port.Protocol == core.ProtocolTCP {
-				ips = append(ips, ip.String())
+				result = append(result, managedService{e, s})
 				break
 			}
 		}
+	}
+	return result
+}
+
+func addresses(exports []api.NFSExport, services []core.Service) []string {
+	var ips []string
+	for _, m := range managedServices(exports, services) {
+		ips = append(ips, m.service.Spec.ClusterIP)
 	}
 	slices.Sort(ips)
 	return slices.Compact(ips)
@@ -121,7 +135,7 @@ func observe(ctx context.Context, c client.WithWatch, selector client.ListOption
 }
 
 // Run owns one release's table for the lifetime of this DaemonSet Pod.
-func Run(ctx context.Context, c client.WithWatch, id string) error {
+func Run(ctx context.Context, c client.WithWatch, id string, cfg CallbackConfig) error {
 	p, err := newPolicy(id)
 	if err != nil {
 		return err
@@ -129,6 +143,15 @@ func Run(ctx context.Context, c client.WithWatch, id string) error {
 	selector, err := labels.Parse(exportLabel)
 	if err != nil {
 		return err
+	}
+	var done chan error
+	if cfg != (CallbackConfig{}) {
+		if err := cfg.validate(); err != nil {
+			return err
+		}
+		cb := callbacks{policy: policy{table: "tundra_cb_" + id, run: p.run}, cfg: cfg}
+		done = make(chan error, 1)
+		go func() { done <- cb.manage(ctx, c) }()
 	}
 	log.Printf("managing IPv4 NFS reconnects in table %s", p.table)
 	for ctx.Err() == nil {
@@ -142,5 +165,9 @@ func Run(ctx context.Context, c client.WithWatch, id string) error {
 	}
 	cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return p.apply(cleanup, nil, true)
+	err = p.apply(cleanup, nil, true)
+	if done != nil {
+		return errors.Join(err, <-done)
+	}
+	return err
 }

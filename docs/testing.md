@@ -127,8 +127,7 @@ exports require separate validation before considering an agent change.
 
 #### Callback safety and lifecycle
 
-[Callback safety](../.github/workflows/callback-safety.yml) tests a temporary
-nftables input table on C. It builds the controller from a separate source
+[Callback safety](../.github/workflows/callback-safety.yml) tests the [opt-in callback agent](conntrack.md#experimental-nlm-callback-snat) on C. It builds the controller from a separate source
 archive with only the private ArcticWolf metrics socket enabled. The image
 stays on the disposable runner. Each VM lab uses the same exporter digest
 and the transfer helpers pinned from #28.
@@ -153,12 +152,14 @@ files exercise callbacks to C before and after the transition. A failed
 grace check stops the test before the second handoff. The power cut and
 disk transfer are limited to the disposable QEMU lab.
 
-The harness supplies the transition signal and withdraws rules before the
-event. It requires a new Pod UID and IP before installing a fresh snapshot.
-These checks cover coordinated updates. They do not model discovery lag,
-a blocked request spanning failover or automatic fencing. Existing connections
-may retain their conntrack mapping after rule removal. Never apply this
-lab policy to a user cluster.
+Only the isolated address reuse control installs manual rules. The CSI
+labs enable the agent through Helm and observe its table without signaling
+transitions to it. They require exact per-export translation deltas and
+post-NAT SYN delivery, withdrawal on lockd unregister, and removal on
+disable with reconnect timeouts still enabled. The lab preserves Pod source
+addresses using test-only egress exceptions. It verifies fresh callbacks
+after recovery. It does not test a blocked request spanning failover, bound
+discovery lag or automate fencing. Socket resets remain a lab-only control.
 
 ### Independent kernel recovery
 
