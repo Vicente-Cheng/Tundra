@@ -64,6 +64,45 @@ storage migration remain untested.
 The [standalone recovery test](../ci/nlm/) separately checks ArcticWolf
 metrics with a pinned image and no Tundra controller.
 
+### Blocking lock handoff
+
+[NLM GRANTED](../.github/workflows/granted.yml) runs E42 on manual dispatch
+and changes to its inputs. Each run resolves one ArcticWolf head digest.
+The three-kernel lab puts a standalone exporter with a private admin socket
+on A, a CSI holder on C and a CSI waiter on B. It skips the controller and
+conntrack agent. Each lock API gets fresh state and a new server so a failed
+callback cannot suppress the next trial.
+
+| Case | CSI mount target | `tell_waiters` | Required evidence |
+| --- | --- | --- | --- |
+| E42-A | Pod IP | true | One offer and one acknowledged GRANTED |
+| E42-B | ClusterIP | true | Same checks through the Service |
+| E42-C | ClusterIP | false | Eventual acquisition with zero offers and acknowledgements |
+
+The lab bridge can masquerade traffic between the guests. In that case
+ArcticWolf sees both clients at C's address and B never sees the callback.
+E42 exempts TCP between B and the exporter Pod from source NAT on the
+disposable runner bridge and preserves the Pod source on A for traffic to B.
+These rules leave Service DNAT intact. Check the recorded client address
+and the SYN source at B. The lab does not rewrite callbacks to the Service IP
+or install any rules on user clusters.
+
+After at least 40 seconds of exporter uptime, the waiter checks exclusion
+and makes one blocking call (`flock` or POSIX `F_SETLKW`). The runner requires
+one held lock and one server-side waiter before requesting release. The new
+owner must exclude the old holder until it unlocks. The original holder must
+then reacquire and release the lock. Both server gauges must return to zero.
+
+The runner measures from sending the release command to receiving the
+waiter's acquisition response on persistent exec streams. This includes
+control traffic. The five-second target for A and B is a lab check. A fast
+poll alone cannot pass it. Compare the `nlm_grants` deltas and TCP SYN
+headers on B's TAP with the mount address. Linux matches the GRANTED source
+address against the mounted server. A Service can translate the original
+LOCK without translating a new callback connection. The NSM `notify_name`
+setting does not change that source address. E42 does not restart the server
+or exercise reclaim.
+
 ### Independent kernel recovery
 
 [NLM stability](../.github/workflows/nlm-stability.yml) runs E38 daily at
