@@ -9,7 +9,7 @@ fi
 work=$(mktemp -d)
 echo "TUNDRA_LAB=$work" >> "$GITHUB_ENV"
 sudo apt-get update -qq
-sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils nftables
+sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils nftables conntrack
 curl -fsSL --retry 3 -o "$work/base.img" \
   https://cloud-images.ubuntu.com/releases/noble/release-20261213/ubuntu-24.04-server-cloudimg-amd64.img
 echo "ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2  $work/base.img" | sha256sum -c -
@@ -98,7 +98,7 @@ join_guest() {
   "${ssh[@]}" 'sudo bash -se' <<'GUEST'
 cloud-init status --wait
 apt-get -o Acquire::Retries=3 update -qq
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nfs-common
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nfs-common conntrack iproute2
 modprobe nfs
 systemctl start rpcbind rpc-statd
 rpcinfo -t 127.0.0.1 100024 1

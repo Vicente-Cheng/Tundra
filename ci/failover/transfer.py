@@ -1,5 +1,6 @@
-"""E40 moves the live export while the original CSI holder keeps its descriptors."""
+"""Verify the same CSI holder across planned and abrupt exporter transfers."""
 
+from ipaddress import IPv4Address
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,10 @@ import subprocess
 import sys
 import time
 import uuid
+
+from disks import LABEL, NODES
+from power_loss import cut_power
+from clients import check_clients
 
 GRACE = "Locks: the grace period is over:"
 EXPECTED = "2 of 2 recorded client(s) told, 2 reclaim(s) granted, 0 refused"
@@ -64,6 +69,7 @@ def check_grace(logs):
     summaries = [line.split(GRACE, 1)[1].strip() for line in logs.splitlines() if GRACE in line]
     if not summaries:
         return False
+    check_clients(logs, "told of the restart at ")
     require(summaries == [EXPECTED] and "its lock is refused" not in logs, f"unexpected grace result {summaries}")
     return True
 
@@ -83,23 +89,108 @@ def recovery(report, start, detached, attaching):
     raise RuntimeError("no verified I/O after disk transfer")
 
 
-def move(uid, old):
-    k("cordon", "server-a")
-    timing = {}
-    start = time.monotonic_ns()
+def source_node():
+    node = json.loads(k("get", "node/server-a", "-o", "json"))
+    condition, = [c for c in node["status"]["conditions"] if c["type"] == "Ready"]
+    require(node["metadata"]["labels"].get(LABEL) == "active", "A does not own both disks")
+    return node["metadata"]["uid"], condition["status"]
 
-    def mark(label):
-        timing[label] = (time.monotonic_ns() - start) / 1e6
-        print(f"{label}: {timing[label]:.1f} ms from deletion request", flush=True)
 
-    k("delete", "pod/" + old["metadata"]["name"], "--wait", "--timeout=90s", timeout=100)
+def recover_dead_node(node_uid, old, mark):
+    # Never use loss of heartbeats as proof that disk access has stopped.
+    # This runs only after the pidfd and both disk checks have passed.
+    deadline = time.monotonic() + 150
+    while time.monotonic() < deadline:
+        uid, status = source_node()
+        require(uid == node_uid, "server-a was replaced during detection")
+        if status in ("False", "Unknown"):
+            mark("A Ready=" + status)
+            break
+        time.sleep(1)
+    else:
+        raise TimeoutError("Kubernetes did not detect server-a loss")
+
+    pod = "pod/" + old["metadata"]["name"]
+    require(k("get", pod, "-o", "jsonpath={.metadata.uid}") == old["metadata"]["uid"],
+            "original Pod disappeared before out-of-service handling")
+    k("label", "node", "server-a", LABEL + "-")
+    k("taint", "node", "server-a", "node.kubernetes.io/out-of-service=nodeshutdown:NoExecute")
+    mark("out-of-service taint applied")
+    k("wait", "--for=delete", pod, "--timeout=120s", timeout=130)
     mark("old Pod gone")
-    pending = exporter(uid)
-    require(not pending or not pending["spec"].get("nodeName"), "replacement scheduled before detach")
+
+
+def worker_b():
+    work = Path(os.environ["TUNDRA_LAB"])
+    return ["ssh", "-i", str(work / "id"), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+            "-o", f"UserKnownHostsFile={work}/known_hosts", "ubuntu@" + NODES["server-b"]]
+
+
+def inspect_clients(service, old, reset):
+    script = Path(__file__).with_name("transports.py").read_text()
+    args = ["sudo", "python3", "-", str(IPv4Address(service)), str(IPv4Address(old)), "reset" if reset else "observe"]
+    for node in ("client-c", "server-b"):
+        print(f"Checking {node} transports before disk attachment")
+        ssh = [] if node == "client-c" else worker_b()
+        subprocess.run([*ssh, *args], input=script, text=True, check=True, timeout=30)
+
+
+def diagnose_grace_failure(service, new):
+    # Diagnostics never substitute for the original grace or peer checks.
+    try:
+        print("Grace check failed. Checking exclusion on the original CSI peer.")
+        print(k("exec", "peer", "--", "python3", "/test/locks.py", "busy", "/data", service, timeout=45))
+    except subprocess.SubprocessError as error:
+        print(f"Peer diagnostic failed: {error}")
+    try:
+        print(k("exec", "holder", "--", "sh", "-ec",
+                'test ! -e /tmp/release; for fd in /proc/1/fd/*; do '
+                'case "$(readlink "$fd")" in /data/flock|/data/fcntl) readlink "$fd"; '
+                'cat "/proc/1/fdinfo/${fd##*/}";; esac; done', timeout=10))
+    except subprocess.SubprocessError as error:
+        print(f"Holder diagnostic failed: {error}")
+    try:
+        pod = str(IPv4Address(new["status"]["podIP"]))
+        subprocess.run([*worker_b(), "sudo", "python3", "-u", "-", pod, service],
+                       input=Path(__file__).with_name("fresh_peer.py").read_text(),
+                       text=True, timeout=45, check=True)
+    except subprocess.SubprocessError as error:
+        print(f"Fresh peer diagnostic failed: {error}")
+
+
+def move(uid, old, abrupt, reset=False):
+    timing = {}
     disk = [sys.executable, "ci/failover/disks.py"]
-    subprocess.run([*disk, "detach", "server-a"], check=True)
-    detached = time.monotonic_ns()
-    mark("disks detached")
+
+    def mark(label, stamp=None):
+        timing[label] = ((stamp or time.monotonic_ns()) - start) / 1e6
+        print(f"{label}: {timing[label]:.1f} ms from {origin}", flush=True)
+
+    if abrupt:
+        origin = "VM power cut"
+        node_uid, status = source_node()
+        require(status == "True", "server-a was unhealthy before the power cut")
+        start, exited, detached = cut_power()
+        mark("A VM exited", exited)
+        mark("both disk writer locks released", detached)
+        recover_dead_node(node_uid, old, mark)
+    else:
+        origin = "deletion request"
+        k("cordon", "server-a")
+        start = time.monotonic_ns()
+        k("delete", "pod/" + old["metadata"]["name"], "--wait", "--timeout=90s", timeout=100)
+        mark("old Pod gone")
+
+    pending = exporter(uid)
+    require(not pending or not pending["spec"].get("nodeName"), "replacement scheduled before transfer")
+    service = str(IPv4Address(k("get", "service/nfs-" + uid, "-o", "jsonpath={.spec.clusterIP}")))
+    if abrupt:
+        inspect_clients(service, old["status"]["podIP"], reset)
+        mark("client sockets reset" if reset else "client sockets inspected")
+    else:
+        subprocess.run([*disk, "detach", "server-a"], check=True)
+        detached = time.monotonic_ns()
+        mark("disks detached", detached)
     attaching = time.monotonic_ns()
     subprocess.run([*disk, "attach", "server-b"], check=True)
     mark("disks mounted and B labeled")
@@ -123,7 +214,12 @@ def move(uid, old):
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
         logs = k("logs", name, "-c", "arcticwolf")
-        if check_grace(logs):
+        try:
+            complete = check_grace(logs)
+        except RuntimeError:
+            diagnose_grace_failure(service, new)
+            raise
+        if complete:
             print(GRACE, EXPECTED)
             mark("grace confirmed")
             break
@@ -131,9 +227,12 @@ def move(uid, old):
     else:
         raise TimeoutError("missing end-of-grace summary")
     k("wait", "--for=condition=Ready", "nfsexport/shared-files", "--timeout=60s", timeout=70)
-    report = json.loads(k("exec", "holder", "--", "timeout", "180", "sh", "-ec",
+    # An abrupt loss can leave an established client transport waiting for
+    # hard-mount retransmissions. Bound observation without changing the mount.
+    limit = 420 if abrupt else 180
+    report = json.loads(k("exec", "holder", "--", "timeout", str(limit), "sh", "-ec",
                           "touch /tmp/checkpoint-1; until test -s /tmp/heartbeat-1.json; do sleep 0.2; done; "
-                          "cat /tmp/heartbeat-1.json", timeout=190))
+                          "cat /tmp/heartbeat-1.json", timeout=limit + 10))
     timing.update(recovery(report, start, detached, attaching))
     require(report["verified_ns"][-1] >= start + timing["grace confirmed"] * 1e6,
             "missing fresh I/O after grace")
@@ -145,25 +244,32 @@ def move(uid, old):
 
 def main():
     require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "disposable runner required")
-    uid = sys.argv[1]
+    _, uid, scenario = sys.argv
+    require(scenario in ("E40", "E41"), "unknown transfer scenario")
+    abrupt = scenario == "E41"
     old = exporter(uid)
     require(ready(old) and old["spec"]["nodeName"] == "server-a", "expected a healthy exporter on A")
     original = identity(uid)
     marker = str(uuid.uuid4())
     k("exec", "holder", "--", "python3", "-c",
       "import os,sys; f=open('/data/committed','x'); f.write(sys.argv[1]); f.flush(); os.fsync(f.fileno())", marker)
-    timing = move(uid, old)
+    reset = abrupt and os.environ.get("TUNDRA_RESET_STALE") == "true"
+    timing = move(uid, old, abrupt, reset=reset)
     require(identity(uid) == original, "export, storage, client or CSI mount identity changed")
-    require(k("exec", "peer", "--", "cat", "/data/committed", timeout=180) == marker,
+    require(k("exec", "peer", "--", "cat", "/data/committed", timeout=420 if abrupt else 180) == marker,
             "committed data missing from B")
     print("Verified both original mounts, clients, export, storage and committed marker")
-    print("E40 timings (ms)", json.dumps(timing))
+    print(scenario, "timings (ms)", json.dumps(timing))
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
-        print("### E40 planned transfer from A to B\n", file=summary)
+        title = "E40 planned"
+        if abrupt:
+            title = "E41 with scoped socket reset" if reset else "E41 without socket reset"
+        origin = "VM power cut" if abrupt else "Pod deletion request"
+        print(f"### {title} transfer from A to B\n", file=summary)
         print("| Milestone or duration | ms |\n|---|---:|", file=summary)
         for label, ms in timing.items():
             print(f"| {label} | {ms:.1f} |", file=summary)
-        print("\nMilestones start at the Pod deletion request. Gaps include the 200 ms sample interval. "
+        print(f"\nMilestones start at the {origin}. Gaps include the 200 ms sample interval. "
               "Grace confirmation includes log polling.\n\n" + EXPECTED, file=summary)
 
 

@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/failover.yml
       - ci/failover/**
+      - ci/exporter-image.sh
       - ci/nlm/client.yaml
       - ci/nlm/locks.py
       - ci/recovery/io_probe.py
@@ -18,7 +19,24 @@ permissions:
   contents: read
 
 jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      exporter: ${{ steps.resolve.outputs.exporter }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Resolve ArcticWolf head once for all transfers
+        id: resolve
+        run: |
+          image=$(ci/exporter-image.sh)
+          echo "exporter=$image" >> "$GITHUB_OUTPUT"
+          echo "ArcticWolf $image" >> "$GITHUB_STEP_SUMMARY"
+
   lab:
+    needs: image
     name: ${{ matrix.scenario }} / ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -28,9 +46,16 @@ jobs:
             name: three kernels / storage and locks
           - scenario: E40
             name: planned failover / A to B
+          - scenario: E41
+            name: unplanned failover / no socket reset
+          - scenario: E41
+            name: unplanned failover / reset fenced transports
+            reset: true
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
+      TUNDRA_EXPORTER_IMAGE: ${{ needs.image.outputs.exporter }}
+      TUNDRA_RESET_STALE: ${{ matrix.reset || false }}
       KUBECONFIG: ${{ github.workspace }}/bin/kubeconfig
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -59,3 +84,5 @@ jobs:
           kubectl -n tundra-lab logs -l app=client --prefix --tail=60 || true
           kubectl -n tundra-system logs deployment/tundra --tail=50 || true
           kubectl -n tundra-system logs ds/tundra-conntrack --tail=50 || true
+          sudo dmesg --time-format iso | grep -Ei 'nfs:|lockd|nlm|nsm' | tail -60 || true
+          sudo ss -nto 'dport = :2049 or dport = :4045' || true
