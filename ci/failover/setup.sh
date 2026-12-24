@@ -71,17 +71,20 @@ ci/setup-k3s.sh
 ci/nlm/setup-clients.sh k3s
 ci/setup-nfs-csi.sh
 
-# Place the controller and the conntrack agent on the surviving node.
-exporter=$(ci/exporter-image.sh)
-echo "ArcticWolf $exporter"
-image="tundra-controller:$(git rev-parse HEAD)"
-docker save "$image" | sudo k3s ctr images import -
-kubectl label node client-c tundra-client=true
-helm install tundra charts/tundra -n tundra-system --create-namespace --wait --timeout 3m \
-  --set-string controller.image="$image" --set-string exporter.image="$exporter" \
-  --set-json 'exporter.clients=["*"]' --set conntrack.enabled=true \
-  --set-string conntrack.nodeSelector.tundra-client=true
-kubectl -n tundra-system rollout status ds/tundra-conntrack --timeout=90s
+# The GRANTED lab runs the standalone metrics-enabled exporter.
+if [[ ${1:-} != --csi-only ]]; then
+  # Place the controller and the conntrack agent on the surviving node.
+  exporter=$(ci/exporter-image.sh)
+  echo "ArcticWolf $exporter"
+  image="tundra-controller:$(git rev-parse HEAD)"
+  docker save "$image" | sudo k3s ctr images import -
+  kubectl label node client-c tundra-client=true
+  helm install tundra charts/tundra -n tundra-system --create-namespace --wait --timeout 3m \
+    --set-string controller.image="$image" --set-string exporter.image="$exporter" \
+    --set-json 'exporter.clients=["*"]' --set conntrack.enabled=true \
+    --set-string conntrack.nodeSelector.tundra-client=true
+  kubectl -n tundra-system rollout status ds/tundra-conntrack --timeout=90s
+fi
 
 join_guest() {
   local name=$1 index=$2
