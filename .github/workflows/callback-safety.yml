@@ -1,0 +1,108 @@
+name: Callback safety
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/callback-safety.yml
+      - ci/safety/**
+      - ci/granted/**
+      - ci/nlm/**
+      - ci/recovery/io_probe.py
+      - ci/failover/**
+      - ci/setup-*.sh
+      - ci/exporter-image.sh
+      - examples/nfs-csi/**
+      - internal/controller/resources.go
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: Resolve the safety lab image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      exporter: ${{ steps.resolve.outputs.exporter }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s ci/safety
+      - name: Resolve one digest for every lab
+        id: resolve
+        run: |
+          image=$(ci/exporter-image.sh)
+          echo "exporter=$image" >> "$GITHUB_OUTPUT"
+          echo "ArcticWolf $image" >> "$GITHUB_STEP_SUMMARY"
+  reuse:
+    name: E43 / address and port reuse
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Exercise established and fresh connections in network namespaces
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables
+          ci/safety/reuse.sh
+
+  safety:
+    needs: image
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scenario: multi
+            name: E43 / concurrent exports and lockd rotation
+          - scenario: restart
+            name: E44 / exporter restart
+          - scenario: planned
+            name: E44 / planned transfer
+          - scenario: loss
+            name: E44 / power loss without reset
+          - scenario: reset
+            name: E44 / power loss with scoped reset
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      KUBECONFIG: ${{ github.workspace }}/bin/kubeconfig
+      TUNDRA_EXPORTER_IMAGE: ${{ needs.image.outputs.exporter }}
+      SCENARIO: ${{ matrix.scenario }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # Use the transfer helpers from the separate #28 branch, never a floating ref.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: e8980c4f0cf7db9f13eed7ef3defbf3fba055faf
+          path: lab28
+          sparse-checkout: ci/failover
+          persist-credentials: false
+      - name: Prepare instrumented controller and pinned transfer helpers
+        run: |
+          ci/install-tool.sh helm
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+          python3 -B -m unittest discover -s lab28/ci/failover
+          ci/safety/build.sh
+      - name: Start three kernels and register NFS CSI
+        run: lab28/ci/failover/setup.sh
+      - name: Prepare dedicated data and state disks
+        run: ci/failover/storage.sh
+      - name: Check callback routing, exclusion and cleanup
+        run: python3 -Bu ci/safety/lab.py "$SCENARIO"
+      - name: Collect cluster evidence
+        if: failure()
+        run: |
+          kubectl get nodes,pods,pvc,pv -A -o wide || true
+          for ns in tundra-lab tundra-other; do
+            kubectl -n "$ns" logs -l storage.polr.io/export-uid -c arcticwolf --tail=100 || true
+            kubectl -n "$ns" get events --sort-by=.metadata.creationTimestamp | tail -30 || true
+          done
+          rpcinfo -p || true
+          sudo nft list tables || true
