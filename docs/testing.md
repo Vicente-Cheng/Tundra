@@ -78,6 +78,7 @@ callback cannot suppress the next trial.
 | E42-A | Pod IP | true | One offer and one acknowledged GRANTED |
 | E42-B | ClusterIP | true | Same checks through the Service |
 | E42-C | ClusterIP | false | Eventual acquisition with zero offers and acknowledgements |
+| E42-D | ClusterIP | true | One acknowledged GRANTED with scoped SNAT on the waiter |
 
 The lab bridge can masquerade traffic between the guests. In that case
 ArcticWolf sees both clients at C's address and B never sees the callback.
@@ -95,13 +96,34 @@ then reacquire and release the lock. Both server gauges must return to zero.
 
 The runner measures from sending the release command to receiving the
 waiter's acquisition response on persistent exec streams. This includes
-control traffic. The five-second target for A and B is a lab check. A fast
+control traffic. The five-second target for A, B and D is a lab check. A fast
 poll alone cannot pass it. Compare the `nlm_grants` deltas and TCP SYN
 headers on B's TAP with the mount address. Linux matches the GRANTED source
 address against the mounted server. A Service can translate the original
 LOCK without translating a new callback connection. The NSM `notify_name`
 setting does not change that source address. E42 does not restart the server
 or exercise reclaim.
+
+#### Scoped callback SNAT experiment
+
+E42-D repeats B with one temporary nftables table in the waiter VM.
+After mounting, the test looks up NLM v4's TCP port through local rpcbind.
+The NAT input hook matches a new TCP connection arriving on the private
+interface from this exporter Pod to this waiter's lockd port. It maps the
+source to the mounted ClusterIP before local delivery. Conntrack handles
+the return path. Service routing and the exporter's network stay unchanged.
+
+The TAP must still show the Pod IP. A later input hook must see the same
+flow with the ClusterIP source. Require exactly one translation, plus two
+unchanged controls (the Pod contacting TCP 111 and C contacting the same
+lockd port). Check queueing, handoff and exclusion as in A. Delete the
+table after each trial, including on error, and verify removal.
+
+This lab assumes one known exporter, one waiter and a stable lockd port.
+The rule matches addresses and a port, without authenticating RPC payloads.
+It cannot distinguish multiple service identities for a shared backend.
+Pod churn, address reuse, existing conntrack entries, restarts and concurrent
+exports require separate validation before considering an agent change.
 
 ### Independent kernel recovery
 
