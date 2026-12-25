@@ -237,21 +237,52 @@ separate receipt for both ports and a final check for old connections.
 | Wrong lock | Reclaim | The grant count matches but the owner differs. Ordinary traffic stays closed. |
 | Restart and replay | Ready | The new leader reuses the journal and ignores a duplicate. All checks pass. |
 
-The simulator serializes events and models durable state with an in-memory
-journal shared across leader changes. A term and revision reject stale
-writers. Deadlines use logical ticks. The model treats authenticated sender
-identity, fencing proof, registrations, route probes and the server lock
-inventory as inputs. It checks their consistency but cannot authenticate a
-real node, prove storage exclusion or survive process loss. A blocked
-attempt is terminal in the simulator. A delayed valid receipt can still
-arrive before the deadline while the operation is waiting.
+The command shares an in-memory journal across leader changes. The model
+uses logical ticks and treats sender identity, fencing proof, registrations,
+route probes and lock inventory as trusted inputs. A delayed valid receipt
+can arrive while the attempt is waiting. Once blocked, the attempt is terminal.
+
+### Test process crashes on Linux
+
+Run the journal tests from the repository root. They need a local filesystem
+that supports directory locks, atomic rename and fsync. No cluster or
+privileged access is required.
+
+```sh
+go test -count=1 -v -run '^TestJournal' ./test/recovery
+```
+
+The test starts a child coordinator and kills it with SIGKILL. A new leader
+reads the same attempt from disk, increments the term and keeps the original
+deadline. A file records which simulated resets ran. Only the test reads
+that file. The coordinator needs the original node receipts even when
+a fresh observation shows that all old connections are gone.
+
+| Crash point | What the new leader can do |
+| --- | --- |
+| Intent synced to a temporary file, before rename | Stay in Prepare. Accept the last preparation again and commit the first reset batch. |
+| Intent committed, before execution | Wait in Reset. The new leader cannot tell whether the batch ran. |
+| Both resets executed, B has no saved receipt | Keep C and D's replies. Never repeat the reset or authorize attachment. Block at the original deadline. |
+| B saved its receipt, coordinator update still staged | Reject an old epoch. Accept the saved reply and recheck the transports before attachment. |
+| Coordinator committed B's receipt | Revalidate the fence and transports. A duplicate reply produces no further action. |
+
+The last two cases continue through grace, lock checks and client I/O to
+Ready with valid proof. A separate case expires the proof before attachment
+and verifies that the coordinator stops.
+
+The test journal stores one checksummed snapshot per attempt in a private
+directory. Each writer locks the directory, reloads the snapshot and checks
+the term and revision. It syncs a new file, renames it and syncs the directory
+before returning any new decisions. Restart ignores unfinished files and
+fails on a missing, damaged or mismatched journal. These tests cover process
+loss on one host. They do not establish power-loss durability, rollback
+protection, distributed leadership or real node authentication.
 
 ### Next validation steps
 
-1. Exercise the same decisions against durable storage and an authenticated
-   provider simulator. Crash between intent, execution and acknowledgement.
-   Confirm that an unknown outcome cannot authorize attachment or a retry
-   against new sockets.
+1. Exercise authenticated provider and agent simulators. Reject stale
+   authorizations at the point of execution, including delayed commands
+   from a previous leader.
 2. In the three-kernel lab, interrupt each phase, reuse a socket tuple, lose
    an acknowledgement and try to start B early. Prove that an old writer
    returning from a partition cannot access either volume or serve clients.
