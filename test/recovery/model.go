@@ -118,6 +118,7 @@ type journal struct {
 	Plan               string
 	Replies            map[phase]map[string]receipt
 	Decisions          []decision
+	TermStart          int // earlier decisions cannot authorize new work
 	GraceStarted       bool
 	Blocked            string
 }
@@ -161,6 +162,7 @@ type coordinator struct {
 // Events are serialized. Election changes ownership without restarting the clock.
 func elect(j *journal) coordinator {
 	j.Term++
+	j.TermStart = len(j.Decisions)
 	return coordinator{j, j.Term, j.Revision}
 }
 

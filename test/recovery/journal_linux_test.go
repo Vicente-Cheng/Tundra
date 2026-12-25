@@ -22,7 +22,7 @@ type session struct {
 }
 
 const journalName = "journal"
-const format = "tundra-recovery-test-v1\n"
+const format = "tundra-recovery-test-v2\n"
 
 func withLock(path string, update func(*os.File) error) error {
 	dir, err := os.Open(path)
