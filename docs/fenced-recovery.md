@@ -49,7 +49,8 @@ on a perfectly healthy but idle mount with a missing socket.
 | Agent on each enrolled node | Track local mount and transport identities before loss. Act only on its own authenticated request and return its own result. |
 | Exporter and storage admission controls | Prevent premature attachment or startup. Allow reclaims separately from normal requests and enforce the current ownership generation. |
 
-These roles describe proposed interfaces. Today's [reconciler](../internal/controller/nfsexport_controller.go)
+The [fencing provider API](fencing-provider.md) defines the infrastructure
+contract for these checks. It has no production adapter. Today's [reconciler](../internal/controller/nfsexport_controller.go)
 applies a single-replica Deployment. Kubernetes can replace a Pod independently.
 `Recreate`, a finalizer, a readiness probe or a late scale-to-zero cannot
 enforce this ordering. Install a scheduling gate on every replacement Pod
