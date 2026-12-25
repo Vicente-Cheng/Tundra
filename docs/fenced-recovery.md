@@ -278,16 +278,53 @@ fails on a missing, damaged or mismatched journal. These tests cover process
 loss on one host. They do not establish power-loss durability, rollback
 protection, distributed leadership or real node authentication.
 
+### Test authenticated dispatch on Linux
+
+Run the provider and agent simulations against the same local journal.
+
+```sh
+go test -count=1 -v -run '^TestAuth' ./test/recovery
+```
+
+A leader can lose authority after sending a command. Each simulated receiver
+locks the journal directory, reloads the current term and checks the signed
+command before recording an effect. The journal marks where each term's
+decisions begin. Even the new leader cannot authorize an earlier decision
+by signing it again.
+
+The fixture pins separate ephemeral Ed25519 keys for the provider, each
+leader term and each enrolled agent. The receiver selects the verification
+key from those pins. The tests exercise three kinds of signed messages.
+
+| Message | Receiver checks |
+| --- | --- |
+| Provider proof | Compare the signed proof to live provider state. Verify the epoch, isolation, both volumes and expiry. |
+| Reset or attachment grant | Require a current decision for this attempt, term, phase, plan, action and target. Check the grant expiry and original phase deadline at execution. |
+| Node receipt | Look up the enrolled key and validate the boot, plan, phase and result. A peer cannot acknowledge another node's work. |
+
+An agent checks its local mount and socket plan before a reset. Duplicate
+delivery returns its saved receipt. The provider requires a complete set
+of validated reset receipts in the journal and rechecks transport absence
+before attachment. Tests count effects at each receiver so that a rejection
+after execution fails the test.
+
+An unexecuted command from a previous leader must stop. An original signed
+receipt for work already completed can still arrive after the election
+while the attempt remains valid. This lets the new leader authorize
+attachment after collecting the remaining evidence without repeating a reset.
+
+These tests simulate one attempt on one host. They assume trusted enrollment,
+a logical clock, live provider observations and a local lock shared with
+elections. They do not provision real credentials, model agent restarts or
+enforce fencing across machines. No host socket or volume is changed.
+
 ### Next validation steps
 
-1. Exercise authenticated provider and agent simulators. Reject stale
-   authorizations at the point of execution, including delayed commands
-   from a previous leader.
-2. In the three-kernel lab, interrupt each phase, reuse a socket tuple, lose
+1. In the three-kernel lab, interrupt each phase, reuse a socket tuple, lose
    an acknowledgement and try to start B early. Prove that an old writer
    returning from a partition cannot access either volume or serve clients.
    Keep a second live export as an isolation control.
-3. With server support, withhold one reclaim beyond grace and try a conflicting
+2. With server support, withhold one reclaim beyond grace and try a conflicting
    lock from a fresh client throughout recovery. Require continued exclusion.
    On success verify committed data, each original client's I/O, both lock
    types before and after release, a new callback and cleanup. Report timings
