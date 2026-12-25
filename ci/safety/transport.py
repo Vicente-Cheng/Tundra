@@ -124,7 +124,7 @@ def operate(operation):
         return snapshot(*operation["read"])
     if "gone" in operation:
         return all(cookie(flow) != flow[-1] for flow in operation["gone"])
-    # Only the disposable B guest stores a receipt. A read never runs apply.
+    # Receipts are local to each disposable client. A read never runs apply.
     if "retrieve" in operation:
         try:
             return json.loads(receipt_path(operation["retrieve"]).read_text())
