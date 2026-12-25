@@ -318,12 +318,17 @@ a logical clock, live provider observations and a local lock shared with
 elections. They do not provision real credentials, model agent restarts or
 enforce fencing across machines. No host socket or volume is changed.
 
+### Multi-node fault injection
+
+The [E46 lab](testing.md#interrupted-transfers-and-missing-receipts)
+interrupts transfer workers, drops a reset acknowledgement and checks
+scheduler behavior before disk attachment. It also exercises tuple reuse
+in a separate network namespace and keeps a second export mounted.
+
 ### Next validation steps
 
-1. In the three-kernel lab, interrupt each phase, reuse a socket tuple, lose
-   an acknowledgement and try to start B early. Prove that an old writer
-   returning from a partition cannot access either volume or serve clients.
-   Keep a second live export as an isolation control.
+1. Test a partition with a returning old writer. Require independent proof
+   that it cannot access either volume or serve clients, even after reboot.
 2. With server support, withhold one reclaim beyond grace and try a conflicting
    lock from a fresh client throughout recovery. Require continued exclusion.
    On success verify committed data, each original client's I/O, both lock

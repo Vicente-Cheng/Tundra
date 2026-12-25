@@ -1,8 +1,11 @@
-"""E45 only. Run in a disposable client's host network namespace."""
+"""E45 and E46. Run in a disposable client's host network namespace."""
 
 from ipaddress import IPv4Address, IPv4Network
 import errno
 import json
+import os
+from pathlib import Path
+from uuid import UUID
 import re
 import socket
 import struct
@@ -116,9 +119,34 @@ def apply(service, backend, mode, expected):
     return sorted(reset)
 
 
+def operate(operation):
+    if "read" in operation:
+        return snapshot(*operation["read"])
+    if "gone" in operation:
+        return all(cookie(flow) != flow[-1] for flow in operation["gone"])
+    # Only the disposable B guest stores a receipt. A read never runs apply.
+    if "retrieve" in operation:
+        try:
+            return json.loads(receipt_path(operation["retrieve"]).read_text())
+        except FileNotFoundError:
+            return None
+    service, backend, mode, plan = operation["commit"]
+    if "save" not in operation:
+        return apply(service, backend, mode, plan)
+    path = receipt_path(operation["save"])
+    with path.open("x") as out:
+        closed = apply(service, backend, mode, plan)
+        json.dump({"attempt": operation["save"], "service": service, "backend": backend,
+                   "plan": plan, "closed": closed}, out)
+        out.flush()
+        os.fsync(out.fileno())
+    return closed
+
+
+def receipt_path(attempt):
+    return Path("/run") / f"tundra-e46-{UUID(attempt)}.json"
+
+
 if __name__ == "__main__":
-    # The orchestrator sends one typed request with this script over stdin.
     import sys
-    operation = json.loads(bytes.fromhex(sys.argv[1]))
-    result = snapshot(*operation["read"]) if "read" in operation else apply(*operation["commit"])
-    print(json.dumps(result))
+    print(json.dumps(operate(json.loads(bytes.fromhex(sys.argv[1])))))

@@ -76,6 +76,10 @@ jobs:
             name: E45 / fenced NLM reset only
           - scenario: both
             name: E45 / fenced NFS and NLM reset
+          - scenario: recover-ack
+            name: E46 / interrupted transfer with saved receipt
+          - scenario: lost-ack
+            name: E46 / unknown reset outcome
     name: Agent / ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -104,6 +108,13 @@ jobs:
         run: lab28/ci/failover/setup.sh
       - name: Prepare dedicated data and state disks
         run: ci/failover/storage.sh
+      - name: Verify stale cookies on reused TCP tuples in a private namespace
+        if: matrix.scenario == 'recover-ack' || matrix.scenario == 'lost-ack'
+        run: |
+          sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" unshare --net sh -ec '
+            ip link set lo up
+            exec python3 -Bu ci/safety/cookie_reuse.py
+          '
       - name: Check callback routing, exclusion and cleanup
         run: python3 -Bu ci/safety/lab.py "$SCENARIO"
       - name: Collect cluster evidence

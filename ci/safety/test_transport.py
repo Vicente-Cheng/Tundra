@@ -2,6 +2,8 @@ import os
 import socket
 import struct
 import unittest
+from tempfile import TemporaryDirectory
+from pathlib import Path
 from unittest.mock import patch
 
 import transport
@@ -80,3 +82,21 @@ class TransportTest(unittest.TestCase):
             destroy.reset_mock()
             self.assertEqual(transport.apply(*self.pair, mode, self.plan), list(ports))
             self.assertEqual([c.args[0][3] for c in destroy.call_args_list], list(ports))
+
+    @patch("transport.apply", return_value=[2049, 4045])
+    def test_saved_receipt_is_read_only(self, apply):
+        with TemporaryDirectory() as directory, patch("transport.receipt_path", return_value=Path(directory)/"ack"):
+            op = {"commit": [*self.pair, "both", self.plan], "save": "cut"}
+            self.assertIsNone(transport.operate({"retrieve": "cut"}))
+            self.assertEqual(transport.operate(op), [2049, 4045])
+            with self.assertRaises(FileExistsError):
+                transport.operate(op)
+            ack = transport.operate({"retrieve": "cut"})
+            self.assertEqual(ack["plan"], self.plan)
+            self.assertEqual(ack["closed"], [2049, 4045])
+            apply.assert_called_once_with(*op["commit"])
+
+    @patch("transport.cookie")
+    def test_original_cookie_still_present(self, cookie):
+        cookie.side_effect = [None, self.plan[1][-1]]
+        self.assertFalse(transport.operate({"gone": self.plan}))
