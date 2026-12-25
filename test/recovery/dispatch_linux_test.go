@@ -149,3 +149,148 @@ func TestAuthImpersonation(t *testing.T) {
 	}
 	l.step(t, &b)
 }
+func (l *lab) transfer(t *testing.T) signed[grant] {
+	t.Helper()
+	for _, cmd := range l.prepare(t) {
+		ack := l.reset(t, cmd)
+		l.step(t, &ack)
+	}
+	l.s.v.OldTransportsGone = true
+	work := l.confirm(t, "D")
+	requireState(t, l.c.snapshot, reclaim, false, 3)
+	if len(work) != 1 || work[0].Payload.Work != (decision{attach, l.s.v.Current.Successor}) {
+		t.Fatal("expected one attachment grant")
+	}
+	return work[0]
+}
+
+// Deliver the same invalid authorizations to each endpoint. An error alone
+// is insufficient if it arrives after the effect.
+func TestAuthExecution(t *testing.T) {
+	cases := map[string]func(*testing.T, *lab, *signed[grant]){
+		"delayed-after-election": func(t *testing.T, l *lab, cmd *signed[grant]) {
+			l.elect(t)
+		},
+		"old-key-claims-new-term": func(t *testing.T, l *lab, cmd *signed[grant]) {
+			old := l.leader
+			l.elect(t)
+			cmd.Payload.Term = l.c.snapshot.Term
+			*cmd = sign(old, cmd.Payload)
+		},
+		"new-leader-reissues-history": func(t *testing.T, l *lab, cmd *signed[grant]) {
+			l.elect(t)
+			cmd.Payload.Term = l.c.snapshot.Term
+			*cmd = sign(l.leader, cmd.Payload)
+		},
+		"expired-grant": func(t *testing.T, l *lab, cmd *signed[grant]) {
+			l.s.v.Now = cmd.Payload.Expires
+		},
+		"expired-proof": func(t *testing.T, l *lab, cmd *signed[grant]) {
+			l.f.state.Expires = l.s.v.Now
+			l.s.v.Provider.Expires = l.s.v.Now
+			l.p = sign(l.f.key, l.f.state)
+		},
+		"revoked-fence": func(t *testing.T, l *lab, cmd *signed[grant]) {
+			l.f.state.StateExclusive = false
+		},
+		"provider-advanced-epoch": func(t *testing.T, l *lab, cmd *signed[grant]) {
+			l.f.state.For.Epoch++
+		},
+		"agent-signed-proof": func(t *testing.T, l *lab, cmd *signed[grant]) {
+			l.p = sign(l.nodes["C"].key, l.f.state)
+		},
+		"provider-signed-grant": func(t *testing.T, l *lab, cmd *signed[grant]) {
+			*cmd = sign(l.f.key, cmd.Payload)
+		},
+		"modified-expiry": func(t *testing.T, l *lab, cmd *signed[grant]) {
+			cmd.Payload.Expires++
+		},
+		"wrong-plan": func(t *testing.T, l *lab, cmd *signed[grant]) {
+			cmd.Payload.Plan = "another plan"
+			*cmd = sign(l.leader, cmd.Payload)
+		},
+		"wrong-phase": func(t *testing.T, l *lab, cmd *signed[grant]) {
+			cmd.Payload.Phase = prepare
+			*cmd = sign(l.leader, cmd.Payload)
+		},
+		"wrong-volume": func(t *testing.T, l *lab, cmd *signed[grant]) {
+			cmd.Payload.For.Data = "other volume"
+			*cmd = sign(l.leader, cmd.Payload)
+		},
+		"wrong-target": func(t *testing.T, l *lab, cmd *signed[grant]) {
+			cmd.Payload.Work.Target = "C"
+			*cmd = sign(l.leader, cmd.Payload)
+		},
+		"blocked-on-disk": func(t *testing.T, l *lab, cmd *signed[grant]) {
+			l.s.v.AdmissionClosed = false
+			l.step(t, nil)
+			l.s.v.AdmissionClosed = true
+		},
+	}
+	for name, change := range cases {
+		t.Run("agent/"+name, func(t *testing.T) {
+			l := newLab(t)
+			cmd := l.prepare(t)[0]
+			change(t, l, &cmd)
+			b := l.nodes["B"]
+			_, err := b.reset(&l.pins, l.s.v, l.p, cmd)
+			if !errors.Is(err, errDenied) || b.resets != 0 || b.saved != nil {
+				t.Fatalf("resets=%d err=%v", b.resets, err)
+			}
+		})
+		t.Run("provider/"+name, func(t *testing.T) {
+			l := newLab(t)
+			cmd := l.transfer(t)
+			change(t, l, &cmd)
+			err := l.f.attach(&l.pins, l.s.v, l.p, cmd)
+			if !errors.Is(err, errDenied) || l.f.attachments != 0 {
+				t.Fatalf("attachments=%d err=%v", l.f.attachments, err)
+			}
+		})
+	}
+}
+
+func TestAuthLocalIdentity(t *testing.T) {
+	l := newLab(t)
+	cmd := l.prepare(t)[0]
+	for name, change := range map[string]func(*agent){
+		"reboot":          func(n *agent) { n.local.Boot = "new boot" },
+		"replaced-socket": func(n *agent) { n.local.Plan = "different cookie" },
+		"other-node-key":  func(n *agent) { n.key = l.nodes["C"].key },
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := *l.nodes["B"]
+			change(&b)
+			if _, err := b.reset(&l.pins, l.s.v, l.p, cmd); !errors.Is(err, errDenied) || b.resets != 0 {
+				t.Fatalf("resets=%d err=%v", b.resets, err)
+			}
+		})
+	}
+}
+
+func TestAuthAttachmentGates(t *testing.T) {
+	l := newLab(t)
+	l.prepare(t)
+	j := l.c.snapshot
+	early := sign(l.leader, grant{For: j.Attempt, Term: j.Term, Phase: j.Phase, Plan: j.Plan,
+		Work: decision{attach, j.Attempt.Successor}, Expires: j.Deadline})
+	if err := l.f.attach(&l.pins, l.s.v, l.p, early); !errors.Is(err, errDenied) || l.f.attachments != 0 {
+		t.Fatalf("premature attachment: %v", err)
+	}
+
+	l = newLab(t)
+	cmd := l.transfer(t)
+	l.s.v.OldTransportsGone = false
+	if err := l.f.attach(&l.pins, l.s.v, l.p, cmd); !errors.Is(err, errDenied) || l.f.attachments != 0 {
+		t.Fatalf("old transport returned: %v", err)
+	}
+}
+
+func TestAuthProviderIdentity(t *testing.T) {
+	l := newLab(t)
+	rev := l.c.snapshot.Revision
+	fake := sign(l.leader, l.f.state)
+	if _, err := l.pins.reconcile(l.c, l.s.v, fake, nil); !errors.Is(err, errDenied) || l.c.snapshot.Revision != rev {
+		t.Fatalf("accepted fencing proof from coordinator: %v", err)
+	}
+}
