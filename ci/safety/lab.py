@@ -10,6 +10,7 @@ import time
 from fixture import Export, LAB, OTHER, require, rpc_port, run, wait
 from agent import Agent
 import fenced
+import faults
 
 sys.path.insert(0, "ci/granted")
 sys.path.insert(0, "lab28/ci/failover")
@@ -129,6 +130,14 @@ def recover(policy, export, scenario, control=None):
         wait(lambda: check_grace(run(*k, "logs", export.server, "-c", "arcticwolf")))
         holder("touch /tmp/checkpoint-1; until test -s /tmp/heartbeat-1.json; do sleep 1; done")
         node = "server-a"
+    elif scenario in faults.SCENARIOS:
+        times = faults.transfer(transfer, export, control, scenario)
+        if times is None:
+            require(scenario == "lost-ack", "unexpected blocked transfer")
+            return
+        summary(f"E46 recovered B's saved receipt, first verified I/O at {times['first verified I/O']:.1f} ms, "
+                f"grace confirmed at {times['grace confirmed']:.1f} ms after power loss")
+        node = "server-b"
     elif scenario in fenced.PORTS:
         times = fenced.transfer(transfer, export, control, scenario)
         summary(f"E45 {scenario} first verified I/O at {times['first verified I/O']:.1f} ms, "
@@ -152,15 +161,20 @@ def recover(policy, export, scenario, control=None):
 
 def main(scenario):
     require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "disposable lab required")
-    require(scenario in ("multi", "planned", "restart", "loss", "reset", *fenced.PORTS), "unknown scenario")
+    require(scenario in ("multi", "planned", "restart", "loss", "reset", *fenced.PORTS, *faults.SCENARIOS), "unknown scenario")
     policy = Agent(scenario == "multi")
     try:
         primary = Export(LAB)
         if scenario == "multi":
             multiple(policy, primary)
-        elif scenario in fenced.PORTS:
+        elif scenario in fenced.PORTS or scenario in faults.SCENARIOS:
             with fenced.isolated_export() as control:
                 recover(policy, primary, scenario, control)
+            if scenario == "lost-ack":
+                # Hard-mounted clients remain blocked until runner disposal.
+                # Do not try to release their locks or reattach either disk.
+                summary("E46 no B receipt, both disks stayed detached, successor unscheduled, control passed")
+                return
         else:
             recover(policy, primary, scenario)
         primary.delete()
