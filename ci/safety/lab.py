@@ -12,6 +12,7 @@ from agent import Agent
 import fenced
 import faults
 import partition
+import provider
 
 sys.path.insert(0, "ci/granted")
 sys.path.insert(0, "lab28/ci/failover")
@@ -131,6 +132,9 @@ def recover(policy, export, scenario, control=None):
         wait(lambda: check_grace(run(*k, "logs", export.server, "-c", "arcticwolf")))
         holder("touch /tmp/checkpoint-1; until test -s /tmp/heartbeat-1.json; do sleep 1; done")
         node = "server-a"
+    elif scenario == "provider":
+        provider.exercise(transfer, export, control, probe)
+        return
     elif scenario in partition.SCENARIOS:
         summary(partition.exercise(transfer, export, control, scenario, probe))
         node = "server-a" if scenario == "heal" else "server-b"
@@ -166,7 +170,7 @@ def recover(policy, export, scenario, control=None):
 
 def main(scenario):
     require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "disposable lab required")
-    isolated = (*fenced.PORTS, *faults.SCENARIOS, *partition.SCENARIOS)
+    isolated = ("provider", *fenced.PORTS, *faults.SCENARIOS, *partition.SCENARIOS)
     require(scenario in ("multi", "planned", "restart", "loss", "reset", *isolated), "unknown scenario")
     policy = Agent(scenario == "multi")
     try:
@@ -176,6 +180,9 @@ def main(scenario):
         elif scenario in isolated:
             with fenced.isolated_export() as control:
                 recover(policy, primary, scenario, control)
+            if scenario == "provider":
+                summary("E48 QEMU provider verified fencing, restart, read-only admission and return of A")
+                return  # Primary mounts stay blocked until the disposable runner exits.
             if scenario == "lost-ack":
                 # Hard-mounted clients remain blocked until runner disposal.
                 # Do not try to release their locks or reattach either disk.

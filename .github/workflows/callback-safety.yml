@@ -6,6 +6,8 @@ on:
     paths:
       - .github/workflows/callback-safety.yml
       - ci/safety/**
+      - test/qemu/**
+      - internal/fencing/**
       - ci/granted/**
       - ci/nlm/**
       - ci/recovery/io_probe.py
@@ -84,6 +86,8 @@ jobs:
             name: E47 / API partition without transfer
           - scenario: return
             name: E47 / fenced writer rejoins after transfer
+          - scenario: provider
+            name: E48 / QEMU fencing provider restart
     name: Agent / ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -102,6 +106,13 @@ jobs:
           path: lab28
           sparse-checkout: ci/failover
           persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        if: matrix.scenario == 'provider'
+        with:
+          go-version-file: go.mod
+      - name: Build the lab-only fencing provider
+        if: matrix.scenario == 'provider'
+        run: go build -o bin/qemu-provider ./test/qemu
       - name: Prepare instrumented controller and pinned transfer helpers
         run: |
           ci/install-tool.sh helm
@@ -125,7 +136,7 @@ jobs:
         if: failure()
         run: |
           kubectl get nodes,pods,pvc,pv -A -o wide || true
-          if [[ "$SCENARIO" == return && -f "$TUNDRA_LAB/server-a/return.console" ]]; then
+          if [[ ( "$SCENARIO" == return || "$SCENARIO" == provider ) && -f "$TUNDRA_LAB/server-a/return.console" ]]; then
             tail -40 "$TUNDRA_LAB/server-a/return.console"
           fi
           for ns in tundra-lab tundra-other; do

@@ -578,3 +578,39 @@ locks and a controlled boot sequence. It does not transfer an export while
 the original writer is alive or establish safety for a storage provider
 that lacks independent fencing. Node readiness alone cannot authorize
 takeover.
+
+### QEMU fencing provider restart
+
+E48 in [Callback safety](../.github/workflows/callback-safety.yml) exercises
+the [Go provider](../test/qemu) in a fresh process for every command. Run
+`go test -race ./test/qemu ./internal/fencing` and
+`python3 -B -m unittest discover -s ci/safety` for the local fault tests.
+The VM scenario requires the disposable GitHub-hosted lab.
+
+1. Pin A, the Service, both backing images and a scheduling-gated probe Pod
+   on B. A recovery taint keeps the ordinary exporter off B. Verify a fresh
+   write, peer read and lock exclusion while A is unreachable from the API.
+2. Fence A by pidfd and verify both writer locks have cleared. Repeat the
+   command in a new process and observe a single epoch change. Reject a
+   grant before the reset decision exists.
+3. Reset the pinned TCP 2049 and 4045 sockets on C and B. The supervisor
+   and provider independently check the exact receipts, old socket absence
+   and empty backend. Reject a stale term and an unrelated grant reference.
+4. Repeat the grant and admission commands. Require one stable grant and
+   only one disk attachment. The pinned probe must observe both mounts as
+   read-only and read the fsynced marker. The VM itself mounts ext4 normally.
+5. Reboot A with its original root. Require writer-lock denial on each
+   image, the same Node UID with a new boot ID, and no exporter or disks
+   on A. Check the independent control export for uninterrupted ownership,
+   lock exclusion and release.
+
+A single trusted supervisor controls QEMU and the journal on one runner.
+The provider syncs its own record before acknowledging commands. An
+interrupted cut or attach leaves a pending record and stops the test.
+Client receipts live in each client's /run directory. This covers process
+restarts, not loss of the runner, a client reboot or a hostile supervisor.
+
+The probe has no NFS listener. The primary Service stays offline and its
+hard mounts remain blocked until runner disposal. E48 cannot demonstrate
+ArcticWolf recovery-only startup, reclaim or client recovery latency.
+Use E47 for the separate end-to-end transfer test.
