@@ -542,3 +542,39 @@ phase workers are test processes. The supervisor survives, the receipt
 cache does not survive a guest reboot, and the lab trusts its SSH channels.
 This does not deploy the Go simulation, enforce production mount admission
 or test an old writer returning from a partition.
+
+### Network partition and returning writer
+
+E47 in [Callback safety](../.github/workflows/callback-safety.yml) isolates
+only the traffic from A to the runner's k3s API on TCP 6443. NFS and NLM
+remain reachable. Require dropped packets, the original Node UID and
+`Ready=Unknown`. While that condition holds, C must fsync a new file and B
+must read its contents over their original CSI mounts. Both locks must
+still exclude B. Check both clients' pinned transport plans and A's open
+disk images before and after the observations.
+
+| Case | What must happen |
+| --- | --- |
+| Heal | Remove the API rule without moving the disks. Require the original boot, exporter Pod and Service backend on A, fresh I/O and lock exclusion. |
+| Return | Fence A by cutting VM power. Verify exit and both released image locks before resetting either client. Transfer to B and verify both reclaims, grace and I/O before rebooting A. |
+
+The [return test](../ci/safety/returning.py) starts the same root image
+with its CPUs paused. Through QMP it tries to attach each export image for
+writing. Both attempts must fail specifically on the writer lock. An
+unrelated error or a successful attachment stops the test before the guest
+can run. Check that B's QEMU process has both locked images open.
+
+Rejoin A with its original node identity and a different boot ID. Remove
+the shutdown taint and check that only B has the disk label and active
+backend. Require no export disks, mounts or running ArcticWolf container
+on A. From both client kernels check that TCP 2049 and 4045 are reachable
+on B's new Pod IP and unreachable on A's old Pod IP. Repeat the write and
+read, exclusion, GRANTED and release checks with A back in the cluster.
+An independent export on B remains mounted through both scenarios.
+
+Report the time to detect the API partition separately from recovery time
+after the power cut. The lab relies on a trusted hypervisor, local image
+locks and a controlled boot sequence. It does not transfer an export while
+the original writer is alive or establish safety for a storage provider
+that lacks independent fencing. Node readiness alone cannot authorize
+takeover.
