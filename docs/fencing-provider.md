@@ -95,6 +95,11 @@ provider record from JSON, simulates lost responses and concurrent requests,
 and checks stale commands and expired grants. It models neither durable
 infrastructure nor an actual provider process crash.
 
+[E48](testing.md#qemu-fencing-provider-restart) exercises the Go interface
+against two QEMU guests. Its lab-only adapter pins a gated read-only Pod
+before the outage and reloads both records on each command. The probe
+verifies storage admission without authorizing a normal NFS exporter.
+
 A future Harvester or KubeVirt adapter would need to prove that the old
 instance cannot return to service and that the storage layer rejects a
 second writer for **each** disk. A storage-only adapter would also need
