@@ -325,10 +325,15 @@ interrupts transfer workers, drops a reset acknowledgement and checks
 scheduler behavior before disk attachment. It also exercises tuple reuse
 in a separate network namespace and keeps a second export mounted.
 
+The [E47 lab](testing.md#network-partition-and-returning-writer) checks
+that the original writer can still serve after losing API connectivity.
+It tests recovery without transfer and a separate power-fenced takeover
+with a controlled reboot of the old guest.
+
 ### Next validation steps
 
-1. Test a partition with a returning old writer. Require independent proof
-   that it cannot access either volume or serve clients, even after reboot.
+1. Verify the same isolation and exclusive disk ownership with an external
+   fencing provider, including stale grants after a provider restart.
 2. With server support, withhold one reclaim beyond grace and try a conflicting
    lock from a fresh client throughout recovery. Require continued exclusion.
    On success verify committed data, each original client's I/O, both lock

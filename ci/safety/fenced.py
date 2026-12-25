@@ -1,4 +1,4 @@
-"""E45 and E46. Fence A, recover selected client transports and only then attach on B."""
+"""E45 through E47. Fence A, recover selected client transports and only then attach on B."""
 
 from contextlib import contextmanager
 import json
@@ -73,10 +73,10 @@ def release_source(t, export, old, original, node_uid, mark):
     return start, detached
 
 
-def fence_and_reset(t, export, control, mode, mark):
+def fence_and_reset(t, export, control, mode, mark, *, source=None):
     require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and export.ns == LAB
             and mode in PORTS, "requires the disposable E45 lab")
-    old, original, pair, plans, node_uid = inspect_source(t, export)
+    old, original, pair, plans, node_uid = source or inspect_source(t, export)
     start, detached = release_source(t, export, old, original, node_uid, mark)
     # Both clients must pass before either is touched. Recheck locally at
     # commit as well. A partial failure aborts the lab before disk attachment.
@@ -97,7 +97,7 @@ def fence_and_reset(t, export, control, mode, mark):
     return start, detached
 
 
-def transfer(t, export, control, mode):
+def transfer(t, export, control, mode, *, source=None):
     timing = {}
 
     def mark(label, start, stamp=None):
@@ -107,10 +107,10 @@ def transfer(t, export, control, mode):
     marker = str(uuid.uuid4())
     t.k("exec", "holder", "--", "python3", "-c",
         "import os,sys; f=open('/data/committed','x'); f.write(sys.argv[1]); f.flush(); os.fsync(f.fileno())", marker)
-    start, detached = fence_and_reset(t, export, control, mode, mark)
+    start, detached = fence_and_reset(t, export, control, mode, mark, source=source)
     attaching, new = attach(t, export, start, mark)
     verify(t, export, new, marker, start, detached, attaching, mark, timing)
-    print("E45", mode, "timings (ms)", json.dumps(timing), flush=True)
+    print("E47" if source else "E45", mode, "timings (ms)", json.dumps(timing), flush=True)
     return timing
 
 

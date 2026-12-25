@@ -11,6 +11,7 @@ from fixture import Export, LAB, OTHER, require, rpc_port, run, wait
 from agent import Agent
 import fenced
 import faults
+import partition
 
 sys.path.insert(0, "ci/granted")
 sys.path.insert(0, "lab28/ci/failover")
@@ -130,6 +131,9 @@ def recover(policy, export, scenario, control=None):
         wait(lambda: check_grace(run(*k, "logs", export.server, "-c", "arcticwolf")))
         holder("touch /tmp/checkpoint-1; until test -s /tmp/heartbeat-1.json; do sleep 1; done")
         node = "server-a"
+    elif scenario in partition.SCENARIOS:
+        summary(partition.exercise(transfer, export, control, scenario, probe))
+        node = "server-a" if scenario == "heal" else "server-b"
     elif scenario in faults.SCENARIOS:
         times = faults.transfer(transfer, export, control, scenario)
         if times is None:
@@ -149,7 +153,8 @@ def recover(policy, export, scenario, control=None):
                        check=True, env={**os.environ, "TUNDRA_RESET_STALE": str(scenario == "reset").lower()})
         node = "server-b"
     require(identity(export.uid) == original, "CSI clients, mounts or export identity changed")
-    export.refresh(node)
+    if scenario != "heal":
+        export.refresh(node)
     probe("busy")
     handoffs(policy, [export], "fcntl", held=2)
     probe("busy")
@@ -161,13 +166,14 @@ def recover(policy, export, scenario, control=None):
 
 def main(scenario):
     require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "disposable lab required")
-    require(scenario in ("multi", "planned", "restart", "loss", "reset", *fenced.PORTS, *faults.SCENARIOS), "unknown scenario")
+    isolated = (*fenced.PORTS, *faults.SCENARIOS, *partition.SCENARIOS)
+    require(scenario in ("multi", "planned", "restart", "loss", "reset", *isolated), "unknown scenario")
     policy = Agent(scenario == "multi")
     try:
         primary = Export(LAB)
         if scenario == "multi":
             multiple(policy, primary)
-        elif scenario in fenced.PORTS or scenario in faults.SCENARIOS:
+        elif scenario in isolated:
             with fenced.isolated_export() as control:
                 recover(policy, primary, scenario, control)
             if scenario == "lost-ack":
