@@ -1,0 +1,145 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/Vicente-Cheng/Tundra/internal/fencing"
+)
+
+const filename = "provider.json"
+
+func read(path string, dst any) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, dst)
+}
+
+func (p *provider) save() error {
+	tmp, err := os.CreateTemp(p.dir, ".pending-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	err = json.NewEncoder(tmp).Encode(p.state)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if err = errors.Join(err, tmp.Close()); err != nil {
+		return err
+	}
+	if err = os.Rename(tmp.Name(), filepath.Join(p.dir, filename)); err != nil {
+		return err
+	}
+	d, err := os.Open(p.dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
+}
+
+func hardware(ctx context.Context, action string, op fencing.Operation) error {
+	data, err := json.Marshal(op)
+	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, "python3", "-Bu", "ci/safety/qemu.py", action)
+	cmd.Stdin = bytes.NewReader(data)
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	return cmd.Run()
+}
+
+func (p *provider) invoke(ctx context.Context, action string, input []byte) error {
+	var api fencing.Provider = p
+	switch action {
+	case "enroll", "observe":
+		var op fencing.Operation
+		if err := json.Unmarshal(input, &op); err != nil {
+			return err
+		}
+		if action == "enroll" {
+			return p.enroll(ctx, op)
+		}
+		status, err := api.Observe(ctx, op)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(status)
+	case "fence":
+		var r fencing.FenceRequest
+		if err := json.Unmarshal(input, &r); err != nil {
+			return err
+		}
+		return api.Fence(ctx, r)
+	case "grant":
+		var r fencing.RecoveryRequest
+		if err := json.Unmarshal(input, &r); err != nil {
+			return err
+		}
+		return api.GrantRecovery(ctx, r)
+	case "admit":
+		var g fencing.Grant
+		if err := json.Unmarshal(input, &g); err != nil {
+			return err
+		}
+		return p.admit(ctx, g)
+	default:
+		return errors.New("unknown lab operation")
+	}
+}
+
+func run() error {
+	root := os.Getenv("TUNDRA_LAB")
+	if os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" || !filepath.IsAbs(root) || len(os.Args) != 2 {
+		return errors.New("requires one operation in a disposable hosted lab")
+	}
+	input, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		return err
+	}
+	p := provider{dir: filepath.Join(root, "e48"), hardware: hardware}
+	dir, err := os.Open(p.dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	if err := read(filepath.Join(p.dir, "journal.json"), &p.approved); err != nil {
+		return err
+	}
+	action := os.Args[1]
+	err = read(filepath.Join(p.dir, filename), &p.state)
+	if action == "enroll" {
+		if !errors.Is(err, os.ErrNotExist) {
+			return errors.New("provider record already exists or is unreadable")
+		}
+	} else if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	return p.invoke(ctx, action, input)
+}
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		if rejection(err) {
+			os.Exit(2)
+		}
+		os.Exit(1)
+	}
+}
