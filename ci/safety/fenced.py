@@ -1,4 +1,4 @@
-"""E45. Fence A, recover selected client transports and only then attach on B."""
+"""E45 and E46. Fence A, recover selected client transports and only then attach on B."""
 
 from contextlib import contextmanager
 import json
@@ -48,9 +48,7 @@ def guard(t, export, original):
     check_writer(Path(os.environ["TUNDRA_LAB"]), False)
 
 
-def fence_and_reset(t, export, control, mode, mark):
-    require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and export.ns == LAB
-            and mode in PORTS, "requires the disposable E45 lab")
+def inspect_source(t, export):
     old = t.exporter(export.uid)
     require(t.ready(old) and old["spec"]["nodeName"] == "server-a"
             and old["metadata"]["uid"] == export.binding.uid
@@ -61,6 +59,10 @@ def fence_and_reset(t, export, control, mode, mark):
     print("Pre-cut client sockets", plans, flush=True)
     node_uid, status = t.source_node()
     require(status == "True", "A already unhealthy")
+    return old, original, pair, plans, node_uid
+
+
+def release_source(t, export, old, original, node_uid, mark):
     # #28 verifies the QEMU pidfd, VM exit and release of BOTH image writer
     # locks. Neither node heartbeat loss nor an empty Service proves fencing.
     start, exited, detached = t.cut_power()
@@ -68,6 +70,14 @@ def fence_and_reset(t, export, control, mode, mark):
     mark("both disks released", start, detached)
     t.recover_dead_node(node_uid, old, lambda label: mark(label, start))
     guard(t, export, original)
+    return start, detached
+
+
+def fence_and_reset(t, export, control, mode, mark):
+    require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and export.ns == LAB
+            and mode in PORTS, "requires the disposable E45 lab")
+    old, original, pair, plans, node_uid = inspect_source(t, export)
+    start, detached = release_source(t, export, old, original, node_uid, mark)
     # Both clients must pass before either is touched. Recheck locally at
     # commit as well. A partial failure aborts the lab before disk attachment.
     for node in CLIENTS:
@@ -98,6 +108,13 @@ def transfer(t, export, control, mode):
     t.k("exec", "holder", "--", "python3", "-c",
         "import os,sys; f=open('/data/committed','x'); f.write(sys.argv[1]); f.flush(); os.fsync(f.fileno())", marker)
     start, detached = fence_and_reset(t, export, control, mode, mark)
+    attaching, new = attach(t, export, start, mark)
+    verify(t, export, new, marker, start, detached, attaching, mark, timing)
+    print("E45", mode, "timings (ms)", json.dumps(timing), flush=True)
+    return timing
+
+
+def attach(t, export, start, mark):
     attaching = time.monotonic_ns()
     subprocess.run([sys.executable, "ci/failover/disks.py", "attach", "server-b"], check=True)
     mark("B attached", start)
@@ -106,6 +123,10 @@ def transfer(t, export, control, mode):
     require(new["spec"]["nodeName"] == "server-b" and new["metadata"]["uid"] != export.binding.uid,
             "expected a replacement on B")
     mark("B ready", start)
+    return attaching, new
+
+
+def verify(t, export, new, marker, start, detached, attaching, mark, timing):
     try:
         wait(lambda: t.check_grace(t.k("logs", new["metadata"]["name"], "-c", "arcticwolf")))
     except (RuntimeError, TimeoutError):
@@ -119,9 +140,7 @@ def transfer(t, export, control, mode):
                             "cat /tmp/heartbeat-1.json", timeout=430))
     timing.update(t.recovery(report, start, detached, attaching))
     require(report["verified_ns"][-1] >= start + timing["grace confirmed"] * 1e6, "no fresh I/O after grace")
-    print("E45", mode, "timings (ms)", json.dumps(timing), flush=True)
     require(t.k("exec", "peer", "--", "cat", "/data/committed", timeout=420) == marker, "lost committed data")
-    return timing
 
 
 @contextmanager
