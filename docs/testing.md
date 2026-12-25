@@ -495,3 +495,50 @@ in a cluster. Results do not cover partitions or a returning old writer.
 
 The [fencing-aware recovery proposal](fenced-recovery.md) describes how a
 future coordinator could enforce these prerequisites across client nodes.
+
+### Interrupted transfers and missing receipts
+
+E46 adds two jobs to [Callback safety](../.github/workflows/callback-safety.yml).
+Each runs on a fresh hosted runner C with two QEMU guests A and B. The
+three nodes have independent kernels. Both jobs start with a private
+loopback namespace on C. For each of TCP 2049 and 4045, reuse an exact
+four-tuple, require the kernel to reject the old cookie, exchange data on
+the replacement and verify that destruction with its current cookie works.
+These are disposable TCP connections. The NFS tests use the actual pinned
+CSI transports and never deliberately replace a mounted client's socket.
+
+The [lab supervisor](../ci/safety/faults.py) starts a worker per phase. Each
+worker reads the prior checkpoint, performs its part of the transfer, syncs
+a new checkpoint and dies by SIGKILL. Any other exit fails the test.
+The supervisor never retries a failed operation.
+
+| Checkpoint | Required evidence |
+| --- | --- |
+| Hold | A committed marker, the original exporter and both clients' socket plans for both exports. |
+| Fence | A exited, both image writer locks were released and the old backend disappeared. |
+| Prepare | The scheduler rejected the replacement for volume affinity. Both primary plans and the control sockets still match. |
+| Reset | Both kernels acknowledged the selected NFS and NLM resets. Drop B's reply before recording it in the coordinator checkpoint. |
+| Reclaim | Require B's original receipt, absence of all original cookies and fresh fencing checks before attaching on B. Pin the ready successor. |
+| Resume | Verify the same successor, grace results, fresh holder I/O, committed data on the peer and control socket identity. |
+
+- **Saved receipt.** B syncs its reply under `/run` before delivery. Retrieve
+  it by attempt ID and check the Service, original backend, plan and both
+  ports. After Resume, require the original clients and mounts, continued
+  lock exclusion, a fresh GRANTED callback and acquisition after release.
+- **Unknown outcome.** B has no saved reply. Require the transfer to stop
+  in Reset even when all old cookies are gone. Recheck both writer locks,
+  the unscheduled successor and empty endpoints. Leave the primary disks
+  detached and hard mounts blocked until the runner is discarded. Do not
+  count this as recovered I/O.
+
+Both jobs check the second export's socket plans on B and C across the
+faults, plus heartbeat progress, lock exclusion and release on independent
+storage. The control export must remain on B. The existing E44 and E45
+comparisons retain their own recovery assertions.
+
+Run local tests with `python3 -B -m unittest discover -s ci/safety`. The
+hosted jobs exercise actual clients, scheduling and disk transfers. The
+phase workers are test processes. The supervisor survives, the receipt
+cache does not survive a guest reboot, and the lab trusts its SSH channels.
+This does not deploy the Go simulation, enforce production mount admission
+or test an old writer returning from a partition.
