@@ -1,6 +1,8 @@
 # Fencing-aware recovery for NFSv3 exports
 
-**Design proposal for review.** Tundra does not implement this protocol.
+For ordinary NFSv3 recovery, see the [Standard HA policy](standard-ha.md).
+The proposal below explores stronger per-lock guarantees and requires
+additional server support. Tundra does not implement this protocol.
 This proposal covers an abrupt loss of a locking exporter on node A and
 a replacement on node B. It adds no CRD, Helm switch, CSI driver change or
 permission to reset host sockets. Planned maintenance and ordinary
