@@ -34,8 +34,8 @@ controls independently of the Deployment. Track the allowed client kernels,
 their boots and their mounts, including both original TCP connections.
 A node heartbeat failure alone cannot establish that the old writer stopped.
 
-Close new mount admission and freeze the operation, client plan digest and
-deadline. Pin the Service, handle key, successor, PVCs, backing volumes and
+Close new mount admission and freeze the operation, client plan digest,
+exporter spec digest and deadline. Pin the Service, handle key, successor, PVCs, backing volumes and
 previous epoch. After committing the Fence request, begin in `AwaitFence`.
 Each evaluation needs a fresh provider observation and trusted evidence
 for the same operation and plan. The coordinator must authenticate and
@@ -45,7 +45,7 @@ validate all individual receipts before supplying aggregate results.
 | --- | --- | --- |
 | AwaitFence | A is isolated across reboot, both volumes are exclusive, the old backend is gone and every client has prepared or proved absence. | Record one request to reset the pinned connections. |
 | AwaitResets | Every mounted kernel confirmed both 2049 and 4045 resets and a final check found no old transports. | Request a separate ordinary startup decision for B. |
-| AwaitStart | B started under that independently enforced decision with the same proof and plan. | Pin the start reference and exporter process identity. |
+| AwaitStart | The provider reserved the approved grant for one run. The observed process matches that run, writer and workload. | Verify service on that process. |
 | VerifyService | The same run is serving. Grace ended with all recorded clients notified and zero refusals. Every mounted node verified both routes to B and completed fresh post-grace I/O on the original mount. | Record Available for this attempt. |
 | ManualRequired | A guard failed or the deadline expired. | Stop automatic work. Retain the fence and investigate. |
 
@@ -60,13 +60,42 @@ An observer may wait for pending evidence until the original deadline.
 After restart reload the same attempt and retrieve existing receipts.
 Never repeat an uncertain reset or extend the deadline on retry.
 
-The current provider has no ordinary start operation. Its `GrantRecovery`
-and [E48 probe](testing.md#qemu-fencing-provider-restart) remain restricted.
-A production adapter must serialize a separate ordinary start decision
-against revocation and competing grants and independently enforce it for
-the exact writer and both volumes. The policy rejects a conflicting
-recovery grant. It assumes the coordinator verified the start reference
-against the operation and current authority. A string alone proves nothing.
+## Ordinary exporter startup
+
+The optional [StandardProvider](../internal/fencing/start.go) capability
+requires a separate decision for one ordinary exporter run. The Go tests
+simulate its implementation. The [E48 provider](testing.md#qemu-fencing-provider-restart)
+still admits only its read-only probe. If the capability is absent, keep
+the successor offline.
+
+1. Freeze `SpecDigest` before fencing. Use a lowercase SHA-256 digest with
+   the `sha256:` prefix over the agreed canonical workload description.
+   Include immutable image digests, commands, arguments, security settings,
+   volume mappings and resolved configuration. Pin mutable dependencies by
+   content. A Pod UID alone cannot detect an image change.
+2. After both resets, `ApproveStart` rechecks the transfer and records the
+   decision, term, proof and both digests. The decision must expire by the
+   earlier of the proof expiry and the transfer deadline. Persist this
+   approval in the journal before sending `GrantStandard`.
+3. The provider independently verifies the current decision and live fence.
+   It commits one grant and returns the same reference on exact issue retries.
+   This closes the reset and recovery-only paths. Observe the grant before
+   attempting startup.
+4. At the storage and launch boundary, authenticate the actual writer,
+   resolve both backing identities and recompute the workload digest. Assign
+   a unique run ID before access. `AdmitStandard` must durably reserve this
+   ID before starting the exporter. Hold exclusive authority through the
+   effect. A second launch, even in the same Pod, cannot use that grant.
+5. Observe both the reservation and the real process. A reservation can
+   survive a crash before execution. If the outcome is unknown, stop and
+   investigate. Never infer a successful launch or authorize a retry from
+   a missing process. Continue checking the same authority through service
+   verification.
+
+The provider and the policy consume trusted observations. The Go checks
+compare digests and identities. An adapter must define and enforce the
+canonical workload representation at both collection points, authenticate
+the journal and serialize decisions with revocation.
 
 ## When to intervene
 

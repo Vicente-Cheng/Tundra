@@ -46,7 +46,7 @@ A successful command acknowledges receipt. For each step, require a fresh
 | Call | Provider responsibility | What the coordinator can do next |
 | --- | --- | --- |
 | `Fence(ctx, request)` | Authenticate the issuer and independently resolve the current Fence decision. Check the enrolled owner and epoch, reserve the next epoch and isolate A across reboot. Withhold access from B. | Observe the same operation. No reset or attachment yet. |
-| `Observe(ctx, operation)` | Read current isolation, both storage guarantees, proof identity and expiry, and any committed recovery grant. No side effects. | With a valid proof and no grant, proceed through Prepare and Reset subject to the client checks. |
+| `Observe(ctx, operation)` | Read current isolation, both storage guarantees, proof identity and expiry, and any committed grant or run reservation. No side effects. | With a valid proof and no grant, proceed through Prepare and Reset subject to the client checks. |
 | `GrantRecovery(ctx, request)` | Recheck the live proof and resolve the separate journal decision for the exact plan, term and pinned B. Commit at most one recovery grant. | Observe the grant. Allow only B to attach and start in restricted recovery mode through an enforcing admission point. |
 
 The coordinator commits the second decision only after admission is closed,
@@ -72,6 +72,25 @@ ownership changes. A cached successful check cannot authorize a later action.
   same Pod. Revalidate the actual volumes and enforce access at attachment.
   Opening normal service still requires the separate server recovery checks.
 
+## Standard HA capability
+
+[Ordinary startup](standard-ha.md#ordinary-exporter-startup) uses the optional
+`StandardProvider` interface. Its decision and grant are distinct from
+`GrantRecovery`. Serialize both paths on one durable ownership record.
+Reject a second grant type even after the first expires.
+
+| Provider call | Required checks and effect |
+| --- | --- |
+| `GrantStandard` | Resolve the current ordinary approval independently. Use `Status.IssueStandard` on a fresh snapshot and persist the grant before replying. |
+| `Observe` | Revalidate a committed ordinary grant with `Status.CheckStandard`. Return an error on revocation. Preserve the original record. |
+| `AdmitStandard` | Resolve the current approval again. Run `Status.ReserveStandard` with trusted launch evidence, commit the reservation and allow only that launch. |
+
+The helpers only update or validate a snapshot. Keep the authority lock
+across validation, durable commit and the corresponding effect. Discard
+uncommitted snapshots on errors. If admission times out, observe the
+original reservation and the process independently. A repeated admission
+fails even for the same run ID.
+
 ## Failure and retry rules
 
 | Result | Required behavior |
@@ -88,8 +107,7 @@ record and recheck live infrastructure. A missing record, uncertain isolation
 or an unavailable authority keeps both new work and startup blocked.
 Expiry stops authorization. It never releases the fence or restores A.
 
-There is deliberately no automatic unfence, rollback or normal-service
-operation. Safe handback requires a separate transfer with evidence that
+There is no automatic unfence or rollback. Safe handback requires a separate transfer with evidence that
 the current writer has been excluded.
 
 ## Adapter validation
