@@ -41,6 +41,28 @@ def call(action, payload, reject=False):
         return json.loads(child.stdout)
 
 
+def reject_exporter(t, export, original, grant):
+    # Kubernetes allows an image update without changing the Pod UID. Keep
+    # the gate, read-only mounts and verification command intact throughout.
+    uid = grant["Request"]["Proof"]["Operation"]["Successor"]["PodUID"]
+    image = os.environ["TUNDRA_EXPORTER_IMAGE"]
+    require(image != qemu.IMAGE, "missing exporter image")
+
+    def change(before, after):
+        field = "/spec/containers/0/image"
+        patch = [{"op": "test", "path": "/metadata/uid", "value": uid},
+                 {"op": "test", "path": "/spec/schedulingGates", "value": [{"name": qemu.GATE}]},
+                 {"op": "test", "path": field, "value": before},
+                 {"op": "replace", "path": field, "value": after}]
+        t.k("patch", "pod/" + qemu.POD, "--type=json", "-p", json.dumps(patch))
+
+    change(qemu.IMAGE, image)
+    call("admit", grant, reject=True)
+    fenced.guard(t, export, original)
+    change(image, qemu.IMAGE)
+    print("E48 rejected ArcticWolf image substitution on the same gated Pod before disk attachment")
+
+
 def exercise(t, export, control, probe):
     require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and os.environ.get("SCENARIO") == "provider"
             and export.ns == LAB and control.ns == OTHER, "requires the disposable E48 lab")
@@ -103,6 +125,7 @@ def exercise(t, export, control, probe):
     require(call("observe", op) == granted, "grant changed on replay")
     call("admit", dict(grant, Ref="old"), reject=True)
     fenced.guard(t, export, original)
+    reject_exporter(t, export, original, grant)
     call("admit", grant)
     call("admit", grant)
     require(call("observe", op) == granted, "lost grant after admission")
