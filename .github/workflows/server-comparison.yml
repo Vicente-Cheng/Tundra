@@ -1,0 +1,81 @@
+name: NLM server comparison
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/server-comparison.yml
+      - ci/compare/**
+      - ci/failover/setup.sh
+      - ci/failover/disks.py
+      - ci/failover/mount.sh
+      - ci/safety/transport.py
+      - ci/nlm/**
+      - ci/recovery/io_probe.py
+      - ci/setup-*.sh
+      - ci/exporter-image.sh
+      - ci/nfs-csi-values.yaml
+
+permissions:
+  contents: read
+
+jobs:
+  inputs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      image: ${{ steps.resolve.outputs.image }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s ci/compare
+      - id: resolve
+        run: |
+          image=$(ci/exporter-image.sh)
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "ArcticWolf $image" >> "$GITHUB_STEP_SUMMARY"
+
+  compare:
+    needs: inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    name: E50 / ${{ matrix.server }} / ${{ matrix.mode }}
+    strategy:
+      fail-fast: false
+      matrix:
+        server: [knfsd, ganesha, arcticwolf]
+        mode: [normal, delayed]
+    env:
+      KUBECONFIG: ${{ github.workspace }}/bin/kubeconfig
+      TUNDRA_EXPORTER_IMAGE: ${{ needs.inputs.outputs.image }}
+      SERVER: ${{ matrix.server }}
+      MODE: ${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: e8980c4f0cf7db9f13eed7ef3defbf3fba055faf
+          path: lab28
+          sparse-checkout: ci/failover
+          persist-credentials: false
+      - name: Prepare separate server and CSI client kernels
+        run: |
+          ci/install-tool.sh helm
+          export PATH="$PWD/bin:$PATH"
+          bash ci/compare/setup.sh
+      - name: Compare writes and locks across a fenced transfer
+        run: python3 -Bu ci/compare/run.py
+      - name: Collect failure evidence
+        if: failure() && env.TUNDRA_LAB != ''
+        run: |
+          kubectl get pods,nodes -A -o wide || true
+          kubectl -n tundra-nlm get events --sort-by=.metadata.creationTimestamp | tail -30 || true
+          for host in 2 3; do
+            ssh -i "$TUNDRA_LAB/id" -o ConnectTimeout=4 -o StrictHostKeyChecking=yes \
+              -o "UserKnownHostsFile=$TUNDRA_LAB/known_hosts" "ubuntu@192.168.241.$host" \
+              'sudo ss -ltn; sudo journalctl -u e50-ganesha --no-pager -n 30; sudo k3s ctr tasks ls; sudo dmesg | tail -20' || true
+          done
+          sudo dmesg | grep -Ei 'NFS|lockd' | tail -30 || true
