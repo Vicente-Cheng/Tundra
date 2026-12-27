@@ -99,10 +99,10 @@ func (p Proof) Check(op Operation, now time.Time) error {
 	return nil
 }
 
-// CheckReset forbids new resets once a recovery grant exists. The agent
+// CheckReset forbids new resets once either grant exists. The agent
 // must separately verify its assignment, phase, plan and local sockets.
 func (s Status) CheckReset(op Operation, now time.Time) error {
-	if s.Recovery != nil {
+	if s.Recovery != nil || s.Standard != nil {
 		return ErrConflict
 	}
 	return s.Proof.Check(op, now)
@@ -131,6 +131,9 @@ func (s Status) CheckGrant(request, approved RecoveryRequest, now time.Time) err
 func (s Status) CheckStart(op Operation, caller Writer, ref string, now time.Time) error {
 	if err := s.Proof.Check(op, now); err != nil {
 		return err
+	}
+	if s.Standard != nil {
+		return ErrConflict
 	}
 	g := s.Recovery
 	if g == nil || !present(ref) || caller != op.Successor || g.Ref != ref {

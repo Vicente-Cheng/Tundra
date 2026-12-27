@@ -98,17 +98,17 @@ type RecoveryRequest struct {
 	Decision   Decision
 }
 
-// Grant is limited to recovery mode. No grant permits normal service or
-// authorizes a transfer back to the original writer.
+// Grant permits only restricted recovery. It cannot authorize ordinary startup.
 type Grant struct {
 	Ref       string
 	Request   RecoveryRequest
 	ExpiresAt time.Time
 }
 
-// Status is an authoritative observation. Recovery is nil until the provider
-// commits the grant. A missing grant never means that A can resume service.
+// Status is an authoritative observation. The two grants are mutually
+// exclusive. Neither an absent nor an expired grant releases the fence.
 type Status struct {
 	Proof    Proof
 	Recovery *Grant
+	Standard *StandardGrant `json:",omitempty"`
 }
