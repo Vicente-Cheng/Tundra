@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -19,10 +20,12 @@ type standardCase struct {
 func standard() *standardCase {
 	r := recovery()
 	op := r.Proof.Operation
+	spec := "sha256:" + strings.Repeat("a", 64)
 	return &standardCase{
-		transfer: StandardTransfer{Operation: op, PlanDigest: r.PlanDigest, Deadline: now.Add(45 * time.Second), Phase: AwaitFence},
-		view:     StandardView{Operation: op, PlanDigest: r.PlanDigest, AdmissionClosed: true, BackendGone: true, ClientsPrepared: true},
-		status:   Status{Proof: r.Proof}, at: now,
+		transfer: StandardTransfer{Operation: op, PlanDigest: r.PlanDigest,
+			SpecDigest: spec, Deadline: now.Add(45 * time.Second), Phase: AwaitFence},
+		view:   StandardView{Operation: op, PlanDigest: r.PlanDigest, SpecDigest: spec, AdmissionClosed: true, BackendGone: true, ClientsPrepared: true},
+		status: Status{Proof: r.Proof}, at: now,
 	}
 }
 
@@ -61,8 +64,18 @@ func (c *standardCase) start(t *testing.T) {
 	c.step(t, AwaitStart, RequestStandardStart)
 	c.restart(t)
 	c.step(t, AwaitStart, NoIntent)
+	if err := c.transfer.ApproveStart(c.view, c.status, c.err, recovery().Decision, c.at); err != nil {
+		t.Fatal(err)
+	}
+	c.restart(t)
+	r := *c.transfer.Approval
+	c.status.Standard = &StandardGrant{Ref: "ordinary-8", Request: r}
+	c.step(t, AwaitStart, NoIntent)
+	c.status.Standard.RunID = "container-1"
+	c.step(t, AwaitStart, NoIntent)
+	c.restart(t)
 	c.view.Start = &StandardRun{Writer: c.transfer.Operation.Successor, StartRef: "ordinary-8", RunID: "container-1",
-		ProofRef: c.status.Proof.Ref, PlanDigest: c.view.PlanDigest, Serving: true}
+		ProofRef: c.status.Proof.Ref, PlanDigest: c.view.PlanDigest, SpecDigest: c.transfer.SpecDigest, Serving: true}
 	c.step(t, VerifyService, NoIntent)
 }
 
