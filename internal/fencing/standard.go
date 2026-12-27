@@ -11,6 +11,8 @@ import (
 type StandardTransfer struct {
 	Operation  Operation
 	PlanDigest string
+	SpecDigest string
+	Approval   *StandardRequest
 	Deadline   time.Time
 
 	Phase           StandardPhase
@@ -49,6 +51,7 @@ const (
 type StandardView struct {
 	Operation         Operation
 	PlanDigest        string
+	SpecDigest        string
 	AdmissionClosed   bool
 	BackendGone       bool
 	ClientsPrepared   bool
@@ -65,6 +68,7 @@ type StandardRun struct {
 	Writer               Writer
 	StartRef, RunID      string
 	ProofRef, PlanDigest string
+	SpecDigest           string
 	Grace                *GraceSummary // nil until the final report
 	Serving              bool
 	RoutesVerified       bool
@@ -95,14 +99,14 @@ func (t *StandardTransfer) Advance(v StandardView, s Status, observeErr error, n
 		return t.stop("invalid observation time")
 	case !now.Before(t.Deadline):
 		return t.stop("transfer deadline expired")
-	case t.Operation.Validate() != nil || !present(t.PlanDigest) ||
-		v.Operation != t.Operation || v.PlanDigest != t.PlanDigest:
-		return t.stop("operation or client plan changed")
+	case t.Operation.Validate() != nil || !present(t.PlanDigest) || !specDigest.MatchString(t.SpecDigest) ||
+		v.Operation != t.Operation || v.PlanDigest != t.PlanDigest || v.SpecDigest != t.SpecDigest:
+		return t.stop("operation, client plan or exporter spec changed")
 	case !v.AdmissionClosed:
 		return t.stop("admission is open")
 	case v.OutcomeUnknown:
 		return t.stop("unresolved or conflicting effect")
-	case v.Start != nil && t.Phase != AwaitStart && t.Phase != VerifyService:
+	case (v.Start != nil || t.Approval != nil) && t.Phase != AwaitStart && t.Phase != VerifyService:
 		return t.stop("premature successor")
 	case t.Phase == AwaitFence && v.ResetsConfirmed:
 		return t.stop("unexpected reset receipts")
@@ -115,6 +119,8 @@ func (t *StandardTransfer) Advance(v StandardView, s Status, observeErr error, n
 		return t.stop("fence unavailable or invalid")
 	case s.Recovery != nil:
 		return t.stop("conflicting recovery-only grant")
+	case s.Standard != nil && t.Approval == nil:
+		return t.stop("unapproved ordinary grant")
 	}
 
 	if t.Phase == AwaitFence {
@@ -137,13 +143,15 @@ func (t *StandardTransfer) Advance(v StandardView, s Status, observeErr error, n
 	case AwaitResets:
 		t.Phase = AwaitStart
 		return RequestStandardStart
-	case AwaitStart:
-		if v.Start == nil {
-			return NoIntent
+	case AwaitStart, VerifyService:
+		if !t.observeStart(s, now) {
+			return t.stop("invalid or lost startup authority")
 		}
-	case VerifyService:
-		if v.Start == nil || v.Start.RunID != t.RunID || v.Start.StartRef != t.StartRef {
-			return t.stop("successor stopped or restarted")
+		if v.Start == nil {
+			if t.Phase == VerifyService {
+				return t.stop("successor stopped")
+			}
+			return NoIntent
 		}
 	default:
 		return t.stop("unknown transfer phase")
@@ -153,10 +161,11 @@ func (t *StandardTransfer) Advance(v StandardView, s Status, observeErr error, n
 
 func (t *StandardTransfer) verify(run *StandardRun) StandardIntent {
 	if run.Writer != t.Operation.Successor || run.ProofRef != t.ProofRef ||
-		run.PlanDigest != t.PlanDigest || !present(run.StartRef, run.RunID) {
+		run.PlanDigest != t.PlanDigest || run.SpecDigest != t.SpecDigest ||
+		!present(run.StartRef, run.RunID) || run.StartRef != t.StartRef || run.RunID != t.RunID {
 		return t.stop("unexpected successor")
 	}
-	t.Phase, t.StartRef, t.RunID = VerifyService, run.StartRef, run.RunID
+	t.Phase = VerifyService
 	if run.LockLossObserved {
 		return t.stop("lock loss observed")
 	}
@@ -176,4 +185,45 @@ func (t *StandardTransfer) verify(run *StandardRun) StandardIntent {
 		t.Phase = Available
 	}
 	return NoIntent
+}
+
+// ApproveStart binds the current leader's decision to a transfer after the
+// reset barrier. Commit the resulting transfer before requesting a grant.
+// A retry must reload the committed approval rather than signing a new one.
+func (t *StandardTransfer) ApproveStart(v StandardView, s Status, observeErr error, d Decision, now time.Time) error {
+	if t.Phase != AwaitStart || t.Approval != nil {
+		return ErrConflict
+	}
+	t.Advance(v, s, observeErr, now)
+	if t.Phase != AwaitStart {
+		return ErrDenied
+	}
+	r := StandardRequest{Proof: s.Proof, PlanDigest: t.PlanDigest, SpecDigest: t.SpecDigest, Decision: d}
+	if d.ExpiresAt.After(t.Deadline) {
+		return ErrDenied
+	}
+	if err := s.checkStandard(r, now); err != nil {
+		return err
+	}
+	t.Approval = &r
+	return nil
+}
+
+// Pin the provider grant and reservation as soon as they are visible, even
+// when a process has not been reported yet. Neither may subsequently vanish.
+func (t *StandardTransfer) observeStart(s Status, now time.Time) bool {
+	a, g := t.Approval, s.Standard
+	if a != nil && (a.Decision.ExpiresAt.After(t.Deadline) || a.PlanDigest != t.PlanDigest ||
+		a.SpecDigest != t.SpecDigest || (g == nil && s.checkStandard(*a, now) != nil)) {
+		return false
+	}
+	if g == nil {
+		return t.Phase == AwaitStart && t.StartRef == "" && t.RunID == ""
+	}
+	if a == nil || s.CheckStandard(*a, now) != nil ||
+		(t.StartRef != "" && t.StartRef != g.Ref) || (t.RunID != "" && t.RunID != g.RunID) {
+		return false
+	}
+	t.StartRef, t.RunID = g.Ref, g.RunID
+	return true
 }
