@@ -645,3 +645,48 @@ before disk attachment. Only the original read-only probe can proceed.
 The lab trusts its supervisor to control Pod mutations. A production
 deployment would need to enforce the same restriction through startup
 and every subsequent container restart.
+
+### NLM server comparison
+
+[E50](../.github/workflows/server-comparison.yml) compares Linux knfsd,
+NFS-Ganesha with the VFS backend and ArcticWolf. Each matrix job has
+four independent kernels. A and B are disposable Ubuntu guests. The
+runner C holds both locks and guest D probes them. Both clients use the
+same NFSv3 TCP CSI volume. Each server uses its native grace settings.
+The workflow records the kernel, package versions and resolved image.
+
+A and B share a floating private address across the transfer. This isolates
+server behavior from Kubernetes Service routing. The fixture uses k3s for
+the clients and starts servers in the guests' host networks. It does not
+install alternative exporters through the Tundra chart or use the E48 grant.
+
+1. Verify that D cannot take C's flock and POSIX lock. Pin client mounts
+   and TCP sockets. Cut power to A, confirm VM exit and release of both
+   image writer locks, then reset only the pinned NFS and NLM sockets.
+2. Attach the original ext4 data and state images on B. Preserve the NSM
+   monitor directory for the native daemons or ArcticWolf's own state and
+   handle key. Move the address only after fencing.
+3. Overwrite a pre-existing file with a unique marker on D's original
+   CSI mount, fsync it and read it from B's disk. Avoid testing CREATE
+   and SETATTR as part of the WRITE probe. Only then ask for a new lock. Require NLMv4 status 4 to establish
+   that grace was still active. A timeout or missing RPC is inconclusive.
+4. Match LOCK replies by TCP stream and RPC transaction ID. Retain no
+   packet captures outside the runner. Check the original client and
+   mount identities and both open holder descriptors through the probe.
+
+| Case | Required observations |
+| --- | --- |
+| Normal | Two successful reclaims. D remains excluded on both files until C releases them, then takes both. |
+| Delayed | Drop only C's TCP 4045 traffic to the floating IP through the conflict checks. Require actual drops and no successful reclaims. A fresh mount on D takes both locks before C releases them. |
+
+A passing delayed job reproduces the loss of exclusion. It is a negative
+control, never a successful recovery. The filter is removed on exit. The
+test does not adjudicate late retries after removal. A change in behavior
+requires reviewing the evidence.
+
+Times start at the power cut. C measures its first verified heartbeat using
+the runner monotonic clock. Peer time includes both probes and command
+overhead. It is an upper bound on when both outcomes were observable,
+not an exact grace duration. Compare repeated runs before drawing latency
+conclusions. Run `python3 -B -m unittest discover -s ci/compare` locally
+to check the evidence parser.
