@@ -169,7 +169,12 @@ func TestStandardUncertainReset(t *testing.T) {
 
 func TestStandardVerificationStops(t *testing.T) {
 	for name, change := range map[string]func(*standardCase){
-		"unknown journal phase":       func(c *standardCase) { c.transfer.Phase = "invalid"; c.view.Start = nil },
+		"unknown journal phase": func(c *standardCase) {
+			c.transfer.Phase = "invalid"
+			c.view.Start = nil
+			c.transfer.Approval = nil
+			c.status.Standard = nil
+		},
 		"clock rollback":              func(c *standardCase) { c.at = now },
 		"fence lost":                  func(c *standardCase) { c.err = ErrPending },
 		"expired proof":               func(c *standardCase) { c.status.Proof.ExpiresAt = c.at },

@@ -12,9 +12,10 @@ import (
 // One enrolled volume pair. Only the provider record survives a restart.
 // The clock, actual infrastructure and journal are independent test inputs.
 type record struct {
-	Epoch uint64
-	Fence FenceRequest
-	Grant *Grant
+	Epoch    uint64
+	Fence    FenceRequest
+	Grant    *Grant
+	Standard *StandardGrant
 }
 
 type fixture struct {
@@ -22,7 +23,9 @@ type fixture struct {
 	isolated bool
 	fence    FenceRequest
 	approved RecoveryRequest
+	ordinary StandardRequest
 	issued   int
+	launches int
 }
 
 type adapter struct {
@@ -89,6 +92,10 @@ func (a *adapter) observe(op Operation) (Status, error) {
 		return Status{}, err
 	}
 	s := Status{Proof: p}
+	if a.state.Standard != nil {
+		g := *a.state.Standard
+		s.Standard = &g
+	}
 	if a.state.Grant != nil {
 		g := *a.state.Grant
 		s.Recovery = &g
@@ -102,7 +109,13 @@ func (a *adapter) Observe(ctx context.Context, op Operation) (Status, error) {
 	if err := ctx.Err(); err != nil {
 		return Status{}, err
 	}
-	return a.observe(op)
+	s, err := a.observe(op)
+	if err == nil && s.Standard != nil {
+		if err := s.CheckStandard(a.live.ordinary, a.live.now); err != nil {
+			return Status{}, err
+		}
+	}
+	return s, err
 }
 
 func (a *adapter) GrantRecovery(ctx context.Context, r RecoveryRequest) error {
