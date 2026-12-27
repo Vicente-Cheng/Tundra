@@ -88,6 +88,8 @@ jobs:
             name: E47 / fenced writer rejoins after transfer
           - scenario: provider
             name: E48 / QEMU fencing provider restart
+          - scenario: ordinary
+            name: E49 / negative control for ordinary startup with missing reclaims
     name: Agent / ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
