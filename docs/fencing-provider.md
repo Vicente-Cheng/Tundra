@@ -11,6 +11,10 @@ Treat that observation as a reason to investigate. A takeover requires
 independent evidence that A can neither serve clients nor regain access
 to the data and lock state.
 
+The [Standard HA policy](standard-ha.md) uses the same isolation proof.
+It requires independent authorization for ordinary startup. No existing
+recovery grant authorizes an ordinary exporter.
+
 ## Ownership before failure
 
 An administrator selects a trusted provider for a cluster and enrolls the
