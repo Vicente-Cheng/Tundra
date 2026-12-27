@@ -74,6 +74,10 @@ def operation(work, attempt, old_uid, old_ip):
             "Successor": writer(work, "server-b", target["metadata"]["uid"]), "PreviousEpoch": 1}
 
 
+class UnsupportedImage(RuntimeError):
+    """Only the pinned verification image can consume this recovery grant."""
+
+
 def check_probe(op, attached):
     pod = get("pod/" + POD)
     spec = pod["spec"]
@@ -82,7 +86,7 @@ def check_probe(op, attached):
     expected = template["containers"][0]
     require(pod["metadata"]["uid"] == op["Successor"]["PodUID"] and
             spec["nodeSelector"]["kubernetes.io/hostname"] == "server-b" and
-            container["command"] == expected["command"] and container["image"] == IMAGE and
+            container["command"] == expected["command"] and
             spec["volumes"] == template["volumes"] and container["volumeMounts"] == expected["volumeMounts"] and
             not spec.get("initContainers") and not spec.get("ephemeralContainers") and not container.get("args"),
             "probe identity or access changed")
@@ -94,6 +98,8 @@ def check_probe(op, attached):
     else:
         require(not spec.get("nodeName") and spec.get("schedulingGates") == [{"name": GATE}],
                 "probe already admitted")
+    if container["image"] != IMAGE:
+        raise UnsupportedImage("the recovery grant cannot start this image")
 
 
 def receipts(t, work, op):
@@ -179,4 +185,8 @@ if __name__ == "__main__":
             "requires the disposable E48 lab")
     sys.path.insert(0, "ci/granted")
     sys.path.insert(0, "lab28/ci/failover")
-    hardware(sys.argv[1], json.load(sys.stdin))
+    try:
+        hardware(sys.argv[1], json.load(sys.stdin))
+    except UnsupportedImage as err:
+        print(err, file=sys.stderr)
+        sys.exit(42)  # Reserved for an explicit image admission denial.

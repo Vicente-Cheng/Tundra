@@ -11,6 +11,7 @@ from fixture import Export, LAB, OTHER, require, rpc_port, run, wait
 from agent import Agent
 import fenced
 import faults
+import ordinary
 import partition
 import provider
 
@@ -132,6 +133,9 @@ def recover(policy, export, scenario, control=None):
         wait(lambda: check_grace(run(*k, "logs", export.server, "-c", "arcticwolf")))
         holder("touch /tmp/checkpoint-1; until test -s /tmp/heartbeat-1.json; do sleep 1; done")
         node = "server-a"
+    elif scenario == "ordinary":
+        ordinary.exercise(transfer, export, control, original)
+        return
     elif scenario == "provider":
         provider.exercise(transfer, export, control, probe)
         return
@@ -170,7 +174,7 @@ def recover(policy, export, scenario, control=None):
 
 def main(scenario):
     require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "disposable lab required")
-    isolated = ("provider", *fenced.PORTS, *faults.SCENARIOS, *partition.SCENARIOS)
+    isolated = ("ordinary", "provider", *fenced.PORTS, *faults.SCENARIOS, *partition.SCENARIOS)
     require(scenario in ("multi", "planned", "restart", "loss", "reset", *isolated), "unknown scenario")
     policy = Agent(scenario == "multi")
     try:
@@ -180,6 +184,12 @@ def main(scenario):
         elif scenario in isolated:
             with fenced.isolated_export() as control:
                 recover(policy, primary, scenario, control)
+            if scenario == "ordinary":
+                result = ("E49 negative control reproduced unsafe ordinary startup. A CSI write completed "
+                          "before grace ended and a fresh peer acquired both locks before release.")
+                print("::warning::" + result)
+                summary(result)
+                return  # Discard the lab without treating these mounts as recovered.
             if scenario == "provider":
                 summary("E48 QEMU provider verified fencing, restart, read-only admission and return of A")
                 return  # Primary mounts stay blocked until the disposable runner exits.

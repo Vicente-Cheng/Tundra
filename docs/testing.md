@@ -614,3 +614,34 @@ The probe has no NFS listener. The primary Service stays offline and its
 hard mounts remain blocked until runner disposal. E48 cannot demonstrate
 ArcticWolf recovery-only startup, reclaim or client recovery latency.
 Use E47 for the separate end-to-end transfer test.
+
+### Ordinary startup with missing reclaims
+
+E49 is a **negative control** in [Callback safety](../.github/workflows/callback-safety.yml).
+A green job means the lab reproduced unsafe behavior. It never counts as a
+successful recovery. E49 uses a separate disposable runner and the normal
+Deployment. It never issues or consumes an E48 recovery grant.
+
+- Start with two exclusive locks held on C. Check exclusion from B and
+  count the two locks on A. Fence A and reset both transports as in E45.
+- Before attaching the disks to B, drop only C's outgoing TCP 4045
+  packets to this ClusterIP before DNAT. Leave NFS, restart notices, the
+  other export and B's traffic alone. Require a nonzero drop counter.
+- After both notifications, write a unique marker through B's original
+  CSI mount, fsync it and read it from the backing disk on B. Require
+  `arcticwolfctl --json locks list` to show active grace and zero held
+  locks both before and after the transaction.
+- Require a single grace summary with both clients notified, zero
+  reclaims and zero refusals. Verify that the original holder still has
+  both descriptors open without release. Probe both locks from a fresh
+  mount on B to the successor Pod IP, then check the holder again.
+- Require both conflicting acquisitions to reproduce the control. Missing
+  evidence, timeouts or changed behavior require investigation. Remove
+  the filter on exit, verify the independent export and discard the lab.
+
+A successful E48 checks a different boundary. Replacing the pinned probe
+image with the ordinary exporter image on the same gated Pod must fail
+before disk attachment. Only the original read-only probe can proceed.
+The lab trusts its supervisor to control Pod mutations. A production
+deployment would need to enforce the same restriction through startup
+and every subsequent container restart.

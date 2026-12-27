@@ -331,6 +331,26 @@ that the original writer can still serve after losing API connectivity.
 It tests recovery without transfer and a separate power-fenced takeover
 with a controlled reboot of the old guest.
 
+### ArcticWolf startup requirements
+
+The [E48 provider](testing.md#qemu-fencing-provider-restart) authorizes
+only a read-only probe. The [E49 negative control](testing.md#ordinary-startup-with-missing-reclaims)
+tests what would happen if the ordinary exporter were started instead.
+
+[ArcticWolf's Service check](https://github.com/polrstorage/arcticwolf/blob/03f2257ac8a6c67f768734c1c40a5085a216a299/src/nlm/routed.rs#L17-L78)
+tries 16 consecutive replies from the server node. Notifications can
+proceed after 15 seconds even without those replies. The listeners already
+serve requests during the wait. The [grace clock](https://github.com/polrstorage/arcticwolf/blob/03f2257ac8a6c67f768734c1c40a5085a216a299/src/locks/grace.rs#L1-L45)
+can expire with missing reclaims. Keep the ordinary image out of the
+recovery path until the server enforces the following sequence.
+
+1. Start restricted before opening any listener and bind the grant to
+   this operation, epoch and instance. Reject stale grants on restart.
+2. Wait for explicit route authorization from the coordinator before
+   notifying clients. Account for each outstanding lock by identity.
+3. Stay restricted on missing evidence or timeout, including after grace.
+   Accept a separate resume authorization only after complete recovery.
+
 ### Next validation steps
 
 1. Verify the same isolation and exclusive disk ownership with an external

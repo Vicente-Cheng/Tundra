@@ -57,7 +57,12 @@ func hardware(ctx context.Context, action string, op fencing.Operation) error {
 	cmd := exec.CommandContext(ctx, "python3", "-Bu", "ci/safety/qemu.py", action)
 	cmd.Stdin = bytes.NewReader(data)
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
-	return cmd.Run()
+	err = cmd.Run()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 42 {
+		return fmt.Errorf("%w: unsupported recovery image", fencing.ErrDenied)
+	}
+	return err
 }
 
 func (p *provider) invoke(ctx context.Context, action string, input []byte) error {

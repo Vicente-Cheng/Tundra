@@ -63,6 +63,9 @@ class ProviderTests(unittest.TestCase):
             qemu.check_probe(self.op, False)
         with self.assertRaisesRegex(RuntimeError, "identity"), patch.dict(pod["metadata"], uid="other"):
             qemu.check_probe(self.op, False)
+        with patch.dict(pod["spec"]["containers"][0], image="ordinary-exporter"):
+            with self.assertRaises(qemu.UnsupportedImage):
+                qemu.check_probe(self.op, False)
         pod["spec"]["volumes"][1]["persistentVolumeClaim"]["readOnly"] = False
         with self.assertRaisesRegex(RuntimeError, "access"):
             qemu.check_probe(self.op, False)
