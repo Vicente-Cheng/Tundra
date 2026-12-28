@@ -706,12 +706,15 @@ and the successor. Both clients use the original ClusterIP throughout.
    ReplicaSet adopt the pinned Pod. A separate taint on B excludes normal
    Deployment replacements. Stop if adoption fails or any Pod runs early.
 3. Run the [Standard HA policy](standard-ha.md) against fresh observations.
-   Require its reset intent before resetting the four pinned sockets.
-   Verify both clients' receipts and old socket absence before approval.
+   Reserve one reset batch for the four pinned sockets. Discard the reply,
+   reload the checkpoint and change leaders. Reject a stale revision, an
+   old leader and a repeated reset. Verify both clients' original receipts
+   and old socket absence before approval.
 4. Reject a stale term and a changed image on the same Pod. Replay grant
    issuance across processes. Persist the run reservation before attaching
    both disks. Recheck the spec and remove the gate with a conditional
-   patch. Reject another admission for the same run.
+   patch. Change leaders again after startup. Reject duplicate admission
+   both before and after this handoff.
 5. Check the serving process and its container ID. Require the observed
    grace report to show both clients notified, both reclaims granted and
    zero refusals. Verify committed data, fresh post-grace I/O, both routes
@@ -724,8 +727,25 @@ fencing separately. These measurements include lab orchestration time.
 E51 requires two reclaims because it controls the exact two locks.
 Available alone makes no such assertion for arbitrary applications.
 
-The supervisor controls all clients, Pod changes and journal writes in
-the disposable cluster. A launch ID binds one Never-restart Pod to its
+The supervisor controls all clients, Pod changes and initial enrollment.
+Go commits subsequent decisions under the provider lock. A launch ID binds one Never-restart Pod to its
 observed container. The directory lock, QEMU image locks and scheduling
 gate exercise the protocol within this lab. The production controller
 does not implement this admission path.
+
+#### Interpreting node detection time
+
+The [lab installer](../ci/setup-k3s.sh) uses k3s v1.37.3+k3s1, which
+[pins Kubernetes v1.37.3-k3s1](https://github.com/k3s-io/k3s/blob/v1.37.3+k3s1/go.mod#L65).
+For an established node, the [default grace period and polling interval](https://github.com/k3s-io/kubernetes/blob/v1.37.3-k3s1/pkg/controller/nodelifecycle/config/v1alpha1/defaults.go#L40-L53)
+are 50 and 5 seconds. The kubelet normally renews its
+[40-second Lease](https://github.com/k3s-io/kubernetes/blob/v1.37.3-k3s1/pkg/kubelet/apis/config/v1beta1/defaults.go#L149-L151)
+[every quarter of its duration](https://github.com/k3s-io/kubernetes/blob/v1.37.3-k3s1/pkg/kubelet/kubelet.go#L1155-L1156).
+
+The [node controller](https://github.com/k3s-io/kubernetes/blob/v1.37.3-k3s1/pkg/controller/nodelifecycle/node_lifecycle_controller.go#L952-L1008)
+uses the time it last observed a fresh heartbeat. Power loss can occur
+several seconds later. A roughly 45-second interval from power loss to
+`Ready=Unknown` is plausible. Polling, cache and API delays also affect
+this measurement. E51 separately checks VM exit and both disk locks before
+applying the out-of-service taint. Detection time alone gives no guarantee
+about fencing, Pod deletion, client I/O or lock recovery.
