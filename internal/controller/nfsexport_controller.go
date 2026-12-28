@@ -72,7 +72,7 @@ func (r *NFSExportReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, err
 	}
 	if e.Spec.HAMode == "Standard" && r.HANamespace != "" {
-		// Provider records are outside the export namespace and have no owner.
+		// Recheck freshness, deadlines and backend health even without journal events.
 		return ctrl.Result{RequeueAfter: 3 * time.Second}, nil
 	}
 	// Also observe EndpointSlice, Pod scheduling and volume-attach changes.
@@ -325,5 +325,14 @@ func (r *NFSExportReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 		return requests
 	})
-	return ctrl.NewControllerManagedBy(mgr).For(&api.NFSExport{}).Owns(&app.Deployment{}).Owns(&core.Service{}).Owns(&core.ConfigMap{}).Owns(&core.Secret{}, builder.OnlyMetadata).Watches(&core.PersistentVolumeClaim{}, pvcRequests).Complete(r)
+	b := ctrl.NewControllerManagedBy(mgr).For(&api.NFSExport{}).
+		Owns(&app.Deployment{}).Owns(&core.Service{}).Owns(&core.ConfigMap{}).
+		Owns(&core.Secret{}, builder.OnlyMetadata).Watches(&core.PersistentVolumeClaim{}, pvcRequests)
+	if r.HANamespace != "" {
+		if err := mgr.GetFieldIndexer().IndexField(context.Background(), &api.NFSExport{}, journalIndex, referencedJournal); err != nil {
+			return err
+		}
+		b.Watches(&core.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.journalRequests))
+	}
+	return b.Complete(r)
 }
