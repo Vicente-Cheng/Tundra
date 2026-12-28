@@ -21,6 +21,7 @@ import (
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 var _ = Describe("Standard HA reconciliation", func() {
@@ -229,4 +230,22 @@ var _ = Describe("Standard HA reconciliation", func() {
 		Expect(k8sClient.Update(ctx, journal)).To(Succeed())
 		step("HAWriterPending")
 	})
+})
+
+var _ = It("routes only release journal events to their exact Standard HA export", func() {
+	e := &api.NFSExport{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "shared", UID: "original"}}
+	e.Spec.HAMode = "Standard"
+	other := e.DeepCopy()
+	other.Namespace, other.UID, other.Spec.HAMode = "other", "ordinary", "Disabled"
+	cache := fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(e, other).
+		WithIndex(&api.NFSExport{}, journalIndex, referencedJournal).Build()
+	r := &NFSExportReconciler{Client: cache, HANamespace: "release"}
+	requests := func(ns, name string) []ctrl.Request {
+		return r.journalRequests(ctx, &core.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}})
+	}
+	Expect(requests("release", "tundra-ha-original")).To(Equal([]ctrl.Request{{NamespacedName: client.ObjectKeyFromObject(e)}}))
+	Expect(requests("tenant", "tundra-ha-original")).To(BeEmpty())
+	Expect(requests("release", "tundra-ha-ordinary")).To(BeEmpty())
+	Expect(requests("release", "tundra-ha-stale")).To(BeEmpty())
+	Expect(requests("release", "original")).To(BeEmpty())
 })
