@@ -27,6 +27,7 @@ assert verbs("persistentvolumeclaims") == {"get", "list", "watch", "create"}
 assert verbs("pods") == {"get", "list", "watch"}
 pod = objects["Deployment"]["spec"]["template"]["spec"]
 manager = pod["containers"][0]
+assert not any(arg.startswith("--standard-ha-namespace") for arg in manager["args"])
 assert manager["image"] == "example.org/tundra:test"
 env = {item["name"]: item["value"] for item in manager["env"]}
 assert env["ARCTICWOLF_IMAGE"] == "example.org/arcticwolf:test"
@@ -37,6 +38,13 @@ for kind in ("Role", "ClusterRole"):
     assert binding["subjects"][0]["namespace"] == "tundra-check"
     assert binding["subjects"][0]["name"] == pod["serviceAccountName"]
 PY
+
+helm template smoke "$archive" -n tundra-check --set controller.standardHA=true \
+  --show-only templates/deployment.yaml | python3 -c '
+import sys, yaml
+args = yaml.safe_load(sys.stdin)["spec"]["template"]["spec"]["containers"][0]["args"]
+assert "--leader-elect" in args and "--standard-ha-namespace=tundra-check" in args
+'
 
 helm template smoke "$archive" --set-json 'exporter.clients=["192.0.2.7","2001:db8::/64"]' |
   python3 -c '

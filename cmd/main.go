@@ -52,6 +52,8 @@ func main() {
 	var metricsCertPath, metricsCertName, metricsCertKey string
 	var webhookCertPath, webhookCertName, webhookCertKey string
 	var enableLeaderElection bool
+	var haNamespace string
+	flag.StringVar(&haNamespace, "standard-ha-namespace", "", "Trusted provider journal namespace for Standard HA. Empty disables HA.")
 	var probeAddr string
 	var secureMetrics bool
 	var enableHTTP2 bool
@@ -80,6 +82,10 @@ func main() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+	if haNamespace != "" && !enableLeaderElection {
+		setupLog.Error(nil, "Standard HA requires leader election")
+		os.Exit(1)
+	}
 
 	if agentID != "" {
 		c, err := client.NewWithWatch(ctrl.GetConfigOrDie(), client.Options{Scheme: scheme})
@@ -207,8 +213,9 @@ func main() {
 	}
 
 	if err := (&controller.NFSExportReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		Client:      mgr.GetClient(),
+		HANamespace: haNamespace,
+		Scheme:      mgr.GetScheme(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "NFSExport")
 		os.Exit(1)

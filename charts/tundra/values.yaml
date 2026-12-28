@@ -3,6 +3,8 @@ controller:
   image: tundra-controller:v0.1.0
   imagePullPolicy: IfNotPresent
   imagePullSecrets: []
+  # Experimental. Requires an external provider and a protected release namespace.
+  standardHA: false
 exporter:
   # The exporter runs in the NFSExport namespace, using its default ServiceAccount.
   image: arcticwolf:a3d078d
