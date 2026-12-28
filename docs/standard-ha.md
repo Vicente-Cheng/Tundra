@@ -99,6 +99,8 @@ below. The provider must reserve the reset batch before touching clients,
 enforce the single-use startup grant and bind the run ID to the actual
 container. Never dispatch from NFSExport status. The [envtest fixture](../internal/controller/ha_test.go)
 exercises both sides of the exchange with simulated infrastructure.
+[E53](testing.md#controller-driven-standard-ha-takeover) drives this
+exchange through a deployed manager and the disposable QEMU provider.
 
 Inspect `status.ha` for the last accepted phase, term and revision, then
 check `Ready` for current health. Even after `Available`, publication

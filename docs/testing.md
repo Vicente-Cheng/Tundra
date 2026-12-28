@@ -761,3 +761,41 @@ the manager and reject a changed export without replacing the journal.
 E52 tests the controller boundary. It never supplies a live fencing proof.
 E51 exercises a separate QEMU provider and real client kernels. Neither
 test establishes that a particular production provider enforces fencing.
+
+### Controller-driven Standard HA takeover
+
+[Callback safety](../.github/workflows/callback-safety.yml) runs E53 on the
+same three independent kernels as E51. It enables Standard HA in the Helm
+release and creates a locking export with `spec.haMode: Standard`. The
+[lab provider](../ci/safety/controller_ha.py) supplies a single-run Pod on
+A and an unscheduled, gated Pod on B. No exporter Deployment is allowed.
+
+1. Verify the manager Lease, initial serving assertion, original CSI mounts,
+   both locks and a GRANTED handoff. Pin the journal UID and both volumes.
+2. Enroll the attempt and withdraw the endpoint. Power off A, verify process
+   exit and both disk locks, then wait for node detection and Pod removal.
+3. Send versioned observations to the release namespace. Require the manager
+   to consume each observation and advance exactly one revision in the
+   journal and NFSExport status. The Go provider rejects local `advance`.
+4. Reserve the scoped reset batch and reset both sockets on both clients.
+   Discard the reply and roll the manager Deployment before submitting the
+   receipts. Require a new Pod UID and Lease holder, an unchanged reservation
+   and the original deadline. The adapter increments the provider journal
+   term only after confirming the new leader.
+5. Reject stale work, duplicate resets, workload substitution and duplicate
+   admission. Supply the original receipts and verify the manager's startup
+   approval before the provider attaches either disk and opens B's gate.
+6. Withhold the serving assertion until both clients were notified, both
+   locks reclaimed without refusals, both routes checked on each client and
+   fresh post-grace I/O verified. Require the original ClusterIP and mounts,
+   a new GRANTED handoff, exclusion until release and subsequent acquisition
+   of both locks. Check the independent control export throughout.
+
+The [QEMU bridge](../test/qemu/controller.go) uses the E51 provider in a
+separate disposable job. The manager owns transfer decisions. The adapter
+owns observations, term changes, hardware actions and launch admission.
+It serializes provider calls under a directory lock and conditionally
+patches the ConfigMap using its UID and resource version. A conflicting
+write stops the experiment. The runner, API server and provider storage
+survive this test. It does not simulate loss of the control plane or
+provide a production fencing driver.
