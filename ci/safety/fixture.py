@@ -24,13 +24,13 @@ def require(ok, message):
         raise RuntimeError(message)
 
 
-def wait(read, timeout=90):
+def wait(read, timeout=90, interval=1):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         result = read()
         if result:
             return result
-        time.sleep(1)
+        time.sleep(interval)
     raise TimeoutError(f"waiting for {read}")
 
 
