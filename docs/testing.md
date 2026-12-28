@@ -764,9 +764,9 @@ test establishes that a particular production provider enforces fencing.
 
 ### Controller-driven Standard HA takeover
 
-[Callback safety](../.github/workflows/callback-safety.yml) runs E53 on the
-same three independent kernels as E51. It enables Standard HA in the Helm
-release and creates a locking export with `spec.haMode: Standard`. The
+[Callback safety](../.github/workflows/callback-safety.yml) runs E53 and E54
+on three independent kernels per job, as in E51. Both enable Standard HA in the Helm
+release and create a locking export with `spec.haMode: Standard`. The
 [lab provider](../ci/safety/controller_ha.py) supplies a single-run Pod on
 A and an unscheduled, gated Pod on B. No exporter Deployment is allowed.
 
@@ -778,11 +778,11 @@ A and an unscheduled, gated Pod on B. No exporter Deployment is allowed.
    to consume each observation and advance exactly one revision in the
    journal and NFSExport status. The Go provider rejects local `advance`.
 4. Reserve the scoped reset batch and reset both sockets on both clients.
-   Discard the reply and roll the manager Deployment before submitting the
-   receipts. Require a new Pod UID and Lease holder, an unchanged reservation
-   and the original deadline. The adapter increments the provider journal
-   term only after confirming the new leader.
-5. Reject stale work, duplicate resets, workload substitution and duplicate
+   Discard the reply and verify the original reservation and deadline.
+   E53 rolls the manager Deployment before submitting receipts. Require a
+   new Pod UID and Lease holder before incrementing the journal term.
+   E54 keeps the original manager, Lease holder and term through publication.
+5. Reject mismatched terms, duplicate resets, workload substitution and duplicate
    admission. Supply the original receipts and verify the manager's startup
    approval before the provider attaches either disk and opens B's gate.
 6. Withhold the serving assertion until both clients were notified, both
@@ -799,3 +799,24 @@ patches the ConfigMap using its UID and resource version. A conflicting
 write stops the experiment. The runner, API server and provider storage
 survive this test. It does not simulate loss of the control plane or
 provide a production fencing driver.
+
+#### Reading the takeover timeline
+
+Use **first verified I/O after power loss** for client recovery. The CSI
+holder and the QEMU supervisor share the runner's monotonic clock. The
+I/O gap spans the last verified sample before transfer and the first one
+afterward, including sampling time. A successful write can precede or
+follow the Pod Ready observation. The controller publishes the endpoint
+only after further checks, including a fresh post-grace write.
+
+The [job summary](../ci/safety/latency.py) reports cumulative and incremental
+times for node detection, out-of-service handling, Pod removal, resets,
+attachment, gate removal and startup. E53 also times rollout and subsequent
+Lease observation. Election can overlap rollout. Journal timings start
+before the observation patch and end when the lab sees consumption. They
+include API calls and up to one polling interval (200 ms) between reads.
+They overlap the main timeline and should not be added to it.
+
+Both jobs include safety probes and provider checks on the critical path.
+Compare repeated runs with the same images. A single pair on separate
+runners cannot establish the cost of a restart or a recovery guarantee.
