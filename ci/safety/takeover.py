@@ -1,4 +1,4 @@
-"""E51. Run Standard HA decisions against the disposable QEMU lab."""
+"""E51 and E53. Run Standard HA decisions against the disposable QEMU lab."""
 
 from datetime import datetime, timedelta, timezone
 import json
@@ -8,6 +8,7 @@ from pathlib import Path
 import time
 import uuid
 
+from controller_ha import LABEL, writer
 import fenced
 from fixture import LAB, OTHER, require, wait
 import partition
@@ -20,6 +21,9 @@ def standby(t, export, run_id):
     # Keep this Pod outside the Service and ReplicaSet until A is gone.
     # The ordinary Deployment cannot tolerate B's taint or bypass the gate.
     t.k("taint", "node", "server-b", GATE + "=only:NoSchedule")
+    if export.driver:
+        export.create(writer(export.uid, POD, "server-b", run_id))
+        return
     template = export.get(export.server)["spec"]["template"]
     spec = template["spec"]
     spec.update(restartPolicy="Never", nodeSelector={"kubernetes.io/hostname": "server-b"},
@@ -35,6 +39,13 @@ def standby(t, export, run_id):
 def adopt(t, export, old, op):
     # Give the original ReplicaSet exactly one gated replacement. Prefer this
     # Pod over an unscheduled duplicate and fail closed if adoption did not win.
+    if export.driver:
+        # No ReplicaSet exists. Select B only after the old backend disappears.
+        t.k("patch", "pod/" + POD, "--type=json", "-p", json.dumps([
+            {"op": "test", "path": "/metadata/uid", "value": op["Successor"]["PodUID"]},
+            {"op": "add", "path": "/metadata/labels", "value": {LABEL: export.uid}}]))
+        qemu.require_offline(t, op)
+        return
     owner, = old["metadata"]["ownerReferences"]
     require(owner["kind"] == "ReplicaSet" and owner["controller"], "missing ReplicaSet")
     patch = [{"op": "test", "path": "/metadata/uid", "value": op["Successor"]["PodUID"]},
@@ -78,8 +89,11 @@ def grace_summary(t, logs):
 
 
 def exercise(t, export, control, original, probe):
-    require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and os.environ.get("SCENARIO") == "standard"
-            and export.ns == LAB and control.ns == OTHER, "disposable E51 lab required")
+    driver = export.driver
+    experiment = "E53" if driver else "E51"
+    scenario = "controller" if driver else "standard"
+    require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and os.environ.get("SCENARIO") == scenario
+            and export.ns == LAB and control.ns == OTHER, "disposable Standard HA lab required")
     work = Path(os.environ["TUNDRA_LAB"])
     directory = work / "e51"
     directory.mkdir(mode=0o700)
@@ -93,9 +107,15 @@ def exercise(t, export, control, original, probe):
     expires = (datetime.now(timezone.utc) + timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
     fence = {"Operation": op, "Decision": {"Ref": "hold/" + attempt, "Term": 1, "ExpiresAt": expires}}
     identity = {"Operation": op, "SpecDigest": digest, "PlanDigest": qemu.plan_digest(plans)}
-    publish(directory, {"Fence": fence, "Plans": plans, "RunID": run_id,
-                        "SpecDigest": digest, "PlanDigest": identity["PlanDigest"]})
+    enrollment = {"Fence": fence, "Plans": plans, "RunID": run_id,
+                  "SpecDigest": digest, "PlanDigest": identity["PlanDigest"]}
+    if driver:
+        driver.stop()
+        enrollment["JournalUID"] = driver.uid
+    publish(directory, enrollment)
     call("enroll", op)
+    if driver:
+        driver.enrolled()
     t.k("exec", "holder", "--", "python3", "-c",
         "import os,sys; f=open('/data/committed','x'); f.write(sys.argv[1]); f.flush(); os.fsync(f.fileno())",
         attempt)
@@ -106,7 +126,7 @@ def exercise(t, export, control, original, probe):
 
     def mark(label, origin=start, stamp=None):
         timing[label] = ((stamp or time.monotonic_ns()) - origin) / 1e6
-        print(f"E51 {label} at {timing[label]:.1f} ms after power cut")
+        print(f"{experiment} {label} at {timing[label]:.1f} ms after power cut")
 
     mark("fenced", start, detached)
     call("observe", op)
@@ -115,13 +135,16 @@ def exercise(t, export, control, original, probe):
     fenced.guard(t, export, pins)
     for node in fenced.CLIENTS:
         require(fenced.remote(t, node, read=pair) == plans[node], f"{node} changed plan")
-    # Only the initial enrollment is published by the supervisor.
+    # The manager consumes one versioned observation per decision in E53.
     version = call("checkpoint", {})["Version"]
     view = dict(identity, AdmissionClosed=True, BackendGone=True, ClientsPrepared=True)
 
     def advance(phase, intent=""):
         nonlocal version
-        result = call("advance", {"Version": version, "View": view})
+        if driver:
+            result = driver.advance(version, view, phase, intent)
+        else:
+            result = call("advance", {"Version": version, "View": view})
         version = result["Version"]
         current = result["Transfer"]
         require((current["Phase"], result["Intent"]) == (phase, intent),
@@ -138,13 +161,16 @@ def exercise(t, export, control, original, probe):
     saved = call("checkpoint", {})
     require(saved["ResetsReserved"] and saved["Transfer"]["Deadline"] == expires, "lost reservation")
     previous = saved["Version"]
-    version = call("elect", {"Version": previous})["Version"]
+    version = driver.restart(saved) if driver else call("elect", {"Version": previous})["Version"]
     require(version["Term"] == previous["Term"] + 1, "leader did not change")
     stale = dict(version, Term=previous["Term"])
-    call("advance", {"Version": stale, "View": view}, reject=True)
+    if driver:
+        call("reset-standard", {"Version": stale}, reject=True)
+    else:
+        call("advance", {"Version": stale, "View": view}, reject=True)
     call("reset-standard", {"Version": version}, reject=True)
     qemu.verify_receipts(t, op, plans)
-    print(f"E51 term {version['Term']} recovered both reset receipts without replay")
+    print(f"{experiment} term {version['Term']} recovered both reset receipts without replay")
     view.update(ResetsConfirmed=True, OldTransportsGone=True)
     request = advance("AwaitStart", "RequestStandardStart")["Approval"]
     require(request["Decision"]["Term"] == version["Term"], "stale approval")
@@ -160,9 +186,10 @@ def exercise(t, export, control, original, probe):
     admission = {"Version": version, "Start": launch}
     call("admit-standard", admission)
     call("admit-standard", admission, reject=True)
-    version = call("elect", {"Version": version})["Version"]
-    call("admit-standard", dict(admission, Version=version), reject=True)
-    print(f"E51 term {version['Term']} observing the original run after leadership change")
+    if not driver:
+        version = call("elect", {"Version": version})["Version"]
+        call("admit-standard", dict(admission, Version=version), reject=True)
+        print(f"E51 term {version['Term']} observing the original run after leadership change")
     attaching = int((directory / "attaching").read_text())
     mark("attaching", start, attaching)
     export.refresh("server-b")
@@ -175,16 +202,20 @@ def exercise(t, export, control, original, probe):
     fenced.verify(t, export, pod, attempt, start, detached, attaching, mark, timing)
     probe("busy")
     partition.marker(t)
-    require(t.identity(export.uid) == original and fenced.pin(export) == pins, "client or storage changed")
+    require(fenced.pin(export) == pins, "storage changed")
     require(partition.only_backend(export, export.binding, "server-b"), "successor changed")
     qemu.check_receipts(t, op, plans)
     for node in fenced.CLIENTS:
         fenced.remote(t, node, read=(export.address, export.binding.pod))
-        print(f"E51 {node} verified both live ClusterIP transports to B")
+        print(f"{experiment} {node} verified both live ClusterIP transports to B")
     require(fenced.remote(t, "client-c", read=other) == untouched, "control transport changed")
     view["Start"].update(Grace=grace_summary(t, t.k("logs", POD, "-c", "arcticwolf")),
                          RoutesVerified=True, PostGraceIO=True)
     advance("Available")
-    return (f"E51 first verified I/O {timing['first verified I/O']:.1f} ms after power loss, "
+    if driver:
+        driver.finish(run_id)
+        mark("Ready")
+    require(t.identity(export.uid) == original, "client or storage changed")
+    return (f"{experiment} first verified I/O {timing['first verified I/O']:.1f} ms after power loss, "
             f"{timing['first verified I/O'] - timing['fenced']:.1f} ms after fencing, "
             f"grace confirmed at {timing['grace confirmed']:.1f} ms after power loss")

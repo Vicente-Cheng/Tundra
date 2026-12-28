@@ -134,7 +134,9 @@ def verify(t, export, new, marker, start, detached, attaching, mark, timing):
         raise
     print(t.GRACE, t.EXPECTED, flush=True)
     mark("grace confirmed", start)
-    export.ready()
+    # E53 must prove post-grace I/O before the controller can publish Ready.
+    if not export.driver:
+        export.ready()
     report = json.loads(t.k("exec", "holder", "--", "timeout", "420", "sh", "-ec",
                             "touch /tmp/checkpoint-1; until test -s /tmp/heartbeat-1.json; do sleep 0.2; done; "
                             "cat /tmp/heartbeat-1.json", timeout=430))

@@ -171,7 +171,7 @@ def hardware(action, op):
 
 
 if __name__ == "__main__":
-    require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and os.environ.get("SCENARIO") == "standard",
+    require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and os.environ.get("SCENARIO") in ("standard", "controller"),
             "requires the disposable E51 lab")
     sys.path.insert(0, "ci/granted")
     sys.path.insert(0, "lab28/ci/failover")
