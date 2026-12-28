@@ -1,5 +1,5 @@
 // Package main implements a single-transfer fencing provider for the disposable
-// E48 lab. Every invocation reloads the provider record and a separate journal
+// E48 and E51 labs. Every invocation reloads the provider record and a separate journal
 // under the lab directory lock. It is not built into the controller.
 package main
 
@@ -16,6 +16,8 @@ import (
 type journal struct {
 	Fence    fencing.FenceRequest
 	Recovery *fencing.RecoveryRequest
+	Transfer *fencing.StandardTransfer
+	RunID    string
 }
 
 type record struct {
@@ -105,7 +107,7 @@ func (p *provider) Observe(ctx context.Context, op fencing.Operation) (fencing.S
 		return fencing.Status{}, err
 	}
 	if s.Fence.Operation != op || s.Epoch != s.Status.Proof.Epoch ||
-		!s.Status.Proof.ExpiresAt.Equal(s.Fence.Decision.ExpiresAt) || (s.Attached && s.Status.Recovery == nil) {
+		!s.Status.Proof.ExpiresAt.Equal(s.Fence.Decision.ExpiresAt) || (s.Attached && s.Status.Recovery == nil && s.Status.Standard == nil) {
 		return fencing.Status{}, fencing.ErrConflict
 	}
 	action := "detached"
@@ -117,6 +119,20 @@ func (p *provider) Observe(ctx context.Context, op fencing.Operation) (fencing.S
 	}
 	if err := s.Status.Proof.Check(op, time.Now()); err != nil {
 		return fencing.Status{}, err
+	}
+	if s.Status.Standard != nil {
+		a, err := (standardProvider{p}).approval()
+		if err != nil {
+			return fencing.Status{}, err
+		}
+		if err := s.Status.CheckStandard(*a, time.Now()); err != nil {
+			return fencing.Status{}, err
+		}
+		g := *s.Status.Standard
+		if s.Attached != (g.RunID != "") || (s.Attached && g.RunID != p.approved.RunID) {
+			return fencing.Status{}, fencing.ErrConflict
+		}
+		s.Status.Standard = &g
 	}
 	if s.Status.Recovery != nil {
 		g := *s.Status.Recovery
@@ -136,6 +152,9 @@ func (p *provider) GrantRecovery(ctx context.Context, r fencing.RecoveryRequest)
 	s, err := p.Observe(ctx, op)
 	if err != nil {
 		return err
+	}
+	if p.approved.Transfer != nil {
+		return fencing.ErrConflict
 	}
 	approved := p.approved.Recovery
 	if approved == nil || canonical(*approved) != canonical(r) {
@@ -172,7 +191,7 @@ func (p *provider) admit(ctx context.Context, g fencing.Grant) error {
 	if err != nil {
 		return err
 	}
-	if p.approved.Recovery == nil || canonical(*p.approved.Recovery) != canonical(g.Request) ||
+	if p.approved.Transfer != nil || p.approved.Recovery == nil || canonical(*p.approved.Recovery) != canonical(g.Request) ||
 		s.Recovery == nil || s.Recovery.Ref != g.Ref || !s.Recovery.ExpiresAt.Equal(g.ExpiresAt) ||
 		canonical(s.Recovery.Request) != canonical(g.Request) {
 		return fencing.ErrConflict
