@@ -94,7 +94,11 @@ jobs:
           - scenario: standard
             name: E51 / Standard HA fenced takeover
           - scenario: controller
-            name: E53 / controller-driven Standard HA takeover
+            manager: restart
+            name: E53 / Standard HA with manager restart
+          - scenario: controller
+            manager: steady
+            name: E54 / Standard HA with steady manager
           - scenario: ordinary
             name: E49 / negative control for ordinary startup with missing reclaims
     name: Agent / ${{ matrix.name }}
@@ -104,6 +108,7 @@ jobs:
       KUBECONFIG: ${{ github.workspace }}/bin/kubeconfig
       TUNDRA_EXPORTER_IMAGE: ${{ needs.image.outputs.exporter }}
       SCENARIO: ${{ matrix.scenario }}
+      TUNDRA_MANAGER_MODE: ${{ matrix.manager }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
