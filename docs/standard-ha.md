@@ -76,7 +76,11 @@ credentials or key material there. Use resource-version preconditions for
 every change. The controller pins the Service and journal UIDs. Deletion
 or replacement stops progress. Keep the journal for investigation.
 
-The [controller](../internal/controller/ha.go) polls every three seconds.
+The [controller](../internal/controller/ha.go) watches journal ConfigMaps in
+the configured release namespace. A journal event queues the Standard HA
+export with the matching UID. The controller reads the journal directly
+from the API server and validates it before acting. A three-second
+recheck covers missed events, expiring evidence and backend health.
 Each data key contains one JSON object using the Go field names.
 
 | Key | Writer and contents |
@@ -99,7 +103,7 @@ below. The provider must reserve the reset batch before touching clients,
 enforce the single-use startup grant and bind the run ID to the actual
 container. Never dispatch from NFSExport status. The [envtest fixture](../internal/controller/ha_test.go)
 exercises both sides of the exchange with simulated infrastructure.
-[E53](testing.md#controller-driven-standard-ha-takeover) drives this
+[E53 and E54](testing.md#controller-driven-standard-ha-takeover) drive this
 exchange through a deployed manager and the disposable QEMU provider.
 
 Inspect `status.ha` for the last accepted phase, term and revision, then
