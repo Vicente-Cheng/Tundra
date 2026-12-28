@@ -59,13 +59,13 @@ def writer(work, node, pod_uid):
     return {"NodeUID": obj["metadata"]["uid"], "InstanceID": instance, "PodUID": pod_uid}
 
 
-def operation(work, attempt, old_uid, old_ip):
+def operation(work, attempt, old_uid, old_ip, target_name=POD, provider_id="e48"):
     obj = get("nfsexport/shared-files")
     uid = obj["metadata"]["uid"]
     service = get("service/nfs-" + uid)
-    target = get("pod/" + POD)
+    target = get("pod/" + target_name)
     require(not target["metadata"].get("deletionTimestamp"), "probe deleting")
-    return {"ProviderID": "e48", "ClusterID": get("namespace/kube-system")["metadata"]["uid"],
+    return {"ProviderID": provider_id, "ClusterID": get("namespace/kube-system")["metadata"]["uid"],
             "ID": attempt, "ExportUID": uid, "Generation": obj["metadata"]["generation"],
             "ServiceUID": service["metadata"]["uid"], "ClusterIP": service["spec"]["clusterIP"],
             "ExportPath": obj["spec"]["exportPath"], "HandleKeyDigest": obj["status"]["handleKeyDigest"],
@@ -118,6 +118,10 @@ def require_offline(t, op):
 
 def verify_receipts(t, op, plans):
     require_offline(t, op)
+    check_receipts(t, op, plans)
+
+
+def check_receipts(t, op, plans):
     require(set(plans) == set(fenced.CLIENTS), "incomplete client set")
     for node in fenced.CLIENTS:
         reply = fenced.remote(t, node, retrieve=op["ID"])

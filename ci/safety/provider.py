@@ -36,8 +36,8 @@ def call(action, payload, reject=False):
     child = subprocess.run(["bin/qemu-provider", action], text=True, input=json.dumps(payload),
                            stdout=subprocess.PIPE, timeout=210)
     require(child.returncode == (2 if reject else 0), f"{action} unexpected exit {child.returncode}")
-    print(f"E48 fresh provider process {action}: {'rejected' if reject else 'OK'}", flush=True)
-    if action == "observe" and not reject:
+    print(f"Fresh provider process {action}: {'rejected' if reject else 'OK'}", flush=True)
+    if action in ("observe", "advance") and not reject:
         return json.loads(child.stdout)
 
 

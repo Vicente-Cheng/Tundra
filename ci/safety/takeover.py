@@ -1,0 +1,175 @@
+"""E51. Run Standard HA decisions against the disposable QEMU lab."""
+
+from datetime import datetime, timedelta, timezone
+import json
+import os
+import re
+from pathlib import Path
+import time
+import uuid
+
+import fenced
+from fixture import LAB, OTHER, require, wait
+import partition
+from provider import call, publish
+import qemu
+from standard import GATE, POD, RUN, operation, target
+
+
+def standby(t, export, run_id):
+    # Keep this Pod outside the Service and ReplicaSet until A is gone.
+    # The ordinary Deployment cannot tolerate B's taint or bypass the gate.
+    t.k("taint", "node", "server-b", GATE + "=only:NoSchedule")
+    template = export.get(export.server)["spec"]["template"]
+    spec = template["spec"]
+    spec.update(restartPolicy="Never", nodeSelector={"kubernetes.io/hostname": "server-b"},
+                schedulingGates=[{"name": GATE}],
+                tolerations=[{"key": GATE, "value": "only", "effect": "NoSchedule"}])
+    spec["containers"][0]["env"] = [{"name": RUN, "value": run_id}]
+    annotations = template["metadata"]["annotations"]
+    annotations["controller.kubernetes.io/pod-deletion-cost"] = "1000"
+    export.create({"apiVersion": "v1", "kind": "Pod", "metadata": {"name": POD, "annotations": annotations},
+                   "spec": spec})
+
+
+def adopt(t, export, old, op):
+    # Give the original ReplicaSet exactly one gated replacement. Prefer this
+    # Pod over an unscheduled duplicate and fail closed if adoption did not win.
+    owner, = old["metadata"]["ownerReferences"]
+    require(owner["kind"] == "ReplicaSet" and owner["controller"], "missing ReplicaSet")
+    patch = [{"op": "test", "path": "/metadata/uid", "value": op["Successor"]["PodUID"]},
+             {"op": "add", "path": "/metadata/labels", "value": old["metadata"]["labels"]}]
+    t.k("patch", "pod/" + POD, "--type=json", "-p", json.dumps(patch))
+
+    def sole_successor():
+        items = export.get("pods", "-l", "storage.polr.io/export-uid=" + export.uid)["items"]
+        require(all(not p["spec"].get("nodeName") for p in items), "early exporter")
+        return (len(items) == 1 and items[0]["metadata"]["uid"] == op["Successor"]["PodUID"]
+                and any(r.get("controller") and r["uid"] == owner["uid"]
+                        for r in items[0]["metadata"].get("ownerReferences", [])))
+
+    wait(sole_successor)
+    qemu.require_offline(t, op)
+
+
+def reject_substitution(t, start):
+    def substitute(before, after):
+        path = "/spec/containers/0/image"
+        patch = [{"op": "test", "path": "/metadata/uid", "value": start["Writer"]["PodUID"]},
+                 {"op": "test", "path": path, "value": before},
+                 {"op": "replace", "path": path, "value": after}]
+        t.k("patch", "pod/" + POD, "--type=json", "-p", json.dumps(patch))
+
+    image = os.environ["TUNDRA_EXPORTER_IMAGE"]
+    substitute(image, qemu.IMAGE)
+    call("admit-standard", start, reject=True)
+    substitute(qemu.IMAGE, image)
+    status = call("observe", start["Operation"])
+    require(status["Standard"]["RunID"] == "", "rejection consumed the grant")
+    print("E51 same-UID substitution rejected with both disks detached")
+
+
+def grace_summary(t, logs):
+    require(t.check_grace(logs), "missing final grace report")
+    line, = [row.split(t.GRACE, 1)[1].strip() for row in logs.splitlines() if t.GRACE in row]
+    counts = re.fullmatch(r"(\d+) of (\d+) recorded client\(s\) told, (\d+) reclaim\(s\) granted, (\d+) refused", line)
+    require(counts, "invalid grace report")
+    return dict(zip(("Notified", "Recorded", "Granted", "Refused"), map(int, counts.groups())))
+
+
+def exercise(t, export, control, original, probe):
+    require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and os.environ.get("SCENARIO") == "standard"
+            and export.ns == LAB and control.ns == OTHER, "disposable E51 lab required")
+    work = Path(os.environ["TUNDRA_LAB"])
+    directory = work / "e51"
+    directory.mkdir(mode=0o700)
+    attempt, run_id = str(uuid.uuid4()), str(uuid.uuid4())
+    standby(t, export, run_id)
+    old, pins, pair, plans, uid = fenced.inspect_source(t, export)
+    other = (control.address, control.binding.pod)
+    untouched = fenced.remote(t, "client-c", read=other)
+    op = operation(work, attempt, old["metadata"]["uid"], pair[1])
+    _, digest = target(op, run_id, False)
+    expires = (datetime.now(timezone.utc) + timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    fence = {"Operation": op, "Decision": {"Ref": "hold/" + attempt, "Term": 1, "ExpiresAt": expires}}
+    identity = {"Operation": op, "SpecDigest": digest, "PlanDigest": qemu.plan_digest(plans)}
+    journal = {"Fence": fence, "Plans": plans, "RunID": run_id,
+               "Transfer": dict(identity, Phase="AwaitFence", Deadline=expires)}
+    publish(directory, journal)
+    call("enroll", op)
+    t.k("exec", "holder", "--", "python3", "-c",
+        "import os,sys; f=open('/data/committed','x'); f.write(sys.argv[1]); f.flush(); os.fsync(f.fileno())",
+        attempt)
+    call("fence", fence)
+    start, exited, detached = json.loads((directory / "cut.json").read_text())
+    require(start <= exited <= detached, "invalid power cut chronology")
+    timing = {}
+
+    def mark(label, origin=start, stamp=None):
+        timing[label] = ((stamp or time.monotonic_ns()) - origin) / 1e6
+        print(f"E51 {label} at {timing[label]:.1f} ms after power cut")
+
+    mark("fenced", start, detached)
+    call("observe", op)
+    t.recover_dead_node(uid, old, mark)
+    adopt(t, export, old, op)
+    fenced.guard(t, export, pins)
+    for node in fenced.CLIENTS:
+        require(fenced.remote(t, node, read=pair) == plans[node], f"{node} changed plan")
+    # The lab supervisor is the sole client and journal administrator.
+    view = dict(identity, AdmissionClosed=True, BackendGone=True, ClientsPrepared=True)
+
+    def advance(phase, intent=""):
+        result = call("advance", view)
+        current = result["Transfer"]
+        journal["Transfer"] = current
+        publish(directory, journal)
+        require((current["Phase"], result["Intent"]) == (phase, intent),
+                f"unexpected policy result {current['Phase']} {current['Reason']}")
+        mark(phase + " " + intent)
+        return current
+
+    advance("AwaitResets", "RequestResets")
+    for node in fenced.CLIENTS:
+        fenced.guard(t, export, pins)
+        status = call("observe", op)
+        require(not status.get("Standard") and not status.get("Recovery"), "grant before resets")
+        require(fenced.remote(t, node, commit=(*pair, "both", plans[node]), save=attempt) == [2049, 4045],
+                "partial client reset")
+    qemu.verify_receipts(t, op, plans)
+    view.update(ResetsConfirmed=True, OldTransportsGone=True)
+    request = advance("AwaitStart", "RequestStandardStart")["Approval"]
+    call("grant-standard", dict(request, Decision=dict(request["Decision"], Term=1)), reject=True)
+    call("grant-standard", request)
+    call("grant-standard", request)
+    granted = advance("AwaitStart")
+    launch = {"Operation": op, "Writer": op["Successor"], "SpecDigest": digest,
+              "Ref": granted["StartRef"], "RunID": run_id}
+    reject_substitution(t, launch)
+    call("admit-standard", launch)
+    call("admit-standard", launch, reject=True)
+    attaching = int((directory / "attaching").read_text())
+    mark("attaching", start, attaching)
+    export.refresh("server-b")
+    wait(lambda: partition.only_backend(export, export.binding, "server-b"))
+    pod, live = target(op, run_id, True)
+    view["Start"] = {"Writer": op["Successor"], "StartRef": granted["StartRef"], "RunID": run_id,
+                     "ProofRef": granted["ProofRef"], "PlanDigest": identity["PlanDigest"],
+                     "SpecDigest": live, "Serving": True}
+    advance("VerifyService")
+    fenced.verify(t, export, pod, attempt, start, detached, attaching, mark, timing)
+    probe("busy")
+    partition.marker(t)
+    require(t.identity(export.uid) == original and fenced.pin(export) == pins, "client or storage changed")
+    require(partition.only_backend(export, export.binding, "server-b"), "successor changed")
+    qemu.check_receipts(t, op, plans)
+    for node in fenced.CLIENTS:
+        fenced.remote(t, node, read=(export.address, export.binding.pod))
+        print(f"E51 {node} verified both live ClusterIP transports to B")
+    require(fenced.remote(t, "client-c", read=other) == untouched, "control transport changed")
+    view["Start"].update(Grace=grace_summary(t, t.k("logs", POD, "-c", "arcticwolf")),
+                         RoutesVerified=True, PostGraceIO=True)
+    advance("Available")
+    return (f"E51 first verified I/O {timing['first verified I/O']:.1f} ms after power loss, "
+            f"{timing['first verified I/O'] - timing['fenced']:.1f} ms after fencing, "
+            f"grace confirmed at {timing['grace confirmed']:.1f} ms after power loss")
