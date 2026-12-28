@@ -30,6 +30,31 @@ class StandardTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "key changed"):
             self.digest()
 
+    @patch("standard.unexpired")
+    @patch("standard.fenced.guard")
+    @patch("standard.fenced.remote")
+    def test_reset_barrier(self, remote, guard, unexpired):
+        op = dict(ID="attempt", ExportUID="export", ClusterIP="service", SourceIP="old",
+                  ServiceUID="uid", Generation=1, Data={"ClaimUID": "data"}, State={"ClaimUID": "state"})
+        plans = {"client-c": ["c"], "server-b": ["b"]}
+        journal = {"Plans": plans, "Fence": {"Decision": {}}}
+        record = {"Status": {}, "Attached": False,
+                  "Coordinator": {"ResetsReserved": False, "Transfer": {"Phase": "AwaitResets"}}}
+        with self.assertRaisesRegex(RuntimeError, "reservation"):
+            standard.reset_clients(None, journal, record, op)
+        remote.assert_not_called()
+        record["Coordinator"]["ResetsReserved"] = True
+        remote.side_effect = [["c"], ["changed"]]
+        with self.assertRaisesRegex(RuntimeError, "changed plan"):
+            standard.reset_clients(None, journal, record, op)
+        guard.assert_not_called()
+        remote.side_effect = [["c"], ["b"], [2049, 4045], [2049, 4045]]
+        standard.reset_clients(None, journal, record, op)
+        self.assertEqual((guard.call_count, unexpired.call_count), (2, 2))
+        for call, (node, plan) in zip(remote.call_args_list[-2:], plans.items()):
+            self.assertEqual(call.args, (None, node))
+            self.assertEqual(call.kwargs, dict(commit=("service", "old", "both", plan), save="attempt"))
+
     def test_grace_requires_checked_logs(self):
         t = Mock(GRACE="grace:")
         line = "grace: 2 of 2 recorded client(s) told, 2 reclaim(s) granted, 0 refused"

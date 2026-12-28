@@ -9,7 +9,9 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
+import fenced
 from fixture import require
 import qemu
 import returning
@@ -68,9 +70,10 @@ def launch(t, work, journal, op):
     directory = work / "e51"
     record = json.loads((directory / "provider.json").read_text())
     grant = record["Status"]["Standard"]
-    transfer = journal["Transfer"]
+    transfer = record["Coordinator"]["Transfer"]
     approval = transfer["Approval"]
     require(record["InFlight"] == "start" and not record["Attached"]
+            and record["Coordinator"]["Version"]["Term"] == approval["Decision"]["Term"]
             and transfer["Phase"] == "AwaitStart" and grant["Ref"] == transfer["StartRef"]
             and grant["RunID"] == journal["RunID"] and grant["Request"] == approval,
             "missing durable launch reservation")
@@ -101,6 +104,25 @@ def launch(t, work, journal, op):
     print("E51 one reserved run started on B")
 
 
+def reset_clients(t, journal, record, op):
+    progress = record["Coordinator"]
+    status = record["Status"]
+    plans = journal["Plans"]
+    require(progress["ResetsReserved"] and progress["Transfer"]["Phase"] == "AwaitResets"
+            and not status.get("Standard") and not status.get("Recovery") and not record["Attached"]
+            and set(plans) == set(fenced.CLIENTS), "missing exclusive reset reservation")
+    export = SimpleNamespace(uid=op["ExportUID"], address=op["ClusterIP"], get=qemu.get)
+    pins = (op["ServiceUID"], op["Generation"], op["Data"]["ClaimUID"], op["State"]["ClaimUID"])
+    pair = (op["ClusterIP"], op["SourceIP"])
+    for node in fenced.CLIENTS:
+        require(fenced.remote(t, node, read=pair) == plans[node], f"{node} changed plan")
+    for node in fenced.CLIENTS:
+        fenced.guard(t, export, pins)
+        unexpired(journal["Fence"]["Decision"])
+        require(fenced.remote(t, node, commit=(*pair, "both", plans[node]), save=op["ID"]) == [2049, 4045],
+                "partial client reset")
+
+
 def hardware(action, op):
     from disks import check_writer
     from power_loss import verify_guest
@@ -112,7 +134,7 @@ def hardware(action, op):
     old = op["Source"]
     require(operation(work, op["ID"], old["PodUID"], op["SourceIP"]) == op, "changed E51 pins")
     pod, digest = target(op, journal["RunID"], action == "attached")
-    require(digest == journal["Transfer"]["SpecDigest"], "workload digest changed")
+    require(digest == journal["SpecDigest"], "workload digest changed")
     verify_guest(Path("/proc") / (work / "server-b/pid").read_text().strip(), work / "server-b")
     if action in ("owner", "cut"):
         source = t.exporter(op["ExportUID"])
@@ -137,9 +159,12 @@ def hardware(action, op):
     check_writer(work, False)
     if action == "detached":
         return
-    require(action in ("receipts", "start"), "unknown E51 action")
-    require(qemu.plan_digest(journal["Plans"]) == journal["Transfer"]["Approval"]["PlanDigest"],
+    require(action in ("reset", "receipts", "start"), "unknown E51 action")
+    require(qemu.plan_digest(journal["Plans"]) == journal["PlanDigest"],
             "unexpected client plan")
+    if action == "reset":
+        reset_clients(t, journal, json.loads((directory / "provider.json").read_text()), op)
+        return
     qemu.verify_receipts(t, op, journal["Plans"])
     if action == "start":
         launch(t, work, journal, op)

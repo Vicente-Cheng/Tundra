@@ -1,6 +1,6 @@
 # Standard HA for NFSv3
 
-**Policy model only.** The [Go implementation](../internal/fencing/standard.go)
+**Experimental lab only.** The [Go implementation](../internal/fencing/standard.go)
 evaluates one transfer of a locking export after an abrupt node failure.
 The shipped controller does not run it. There is no Helm or CRD switch for
 automatic takeover.
@@ -60,6 +60,33 @@ An observer may wait for pending evidence until the original deadline.
 After restart reload the same attempt and retrieve existing receipts.
 Never repeat an uncertain reset or extend the deadline on retry.
 
+## Coordinator restart and leader changes
+
+The [Go coordinator](../internal/recovery/coordinator.go) tracks a single
+enrolled transfer. Every command that advances the transfer carries the
+operation ID, leader term and checkpoint revision. Under the same lock,
+the E51 adapter reloads the checkpoint, rejects stale versions and commits
+the new phase and intent before dispatch. Each leadership change increments
+both the term and revision. The provider's volume epoch is independent.
+
+- Reserve the entire reset batch before contacting either client. If the
+  reply is lost, retrieve each client's original receipt and recheck both
+  sockets. Never infer success from the reservation. Missing evidence
+  blocks progress. An ambiguous effect requires manual intervention.
+- After a leadership change, an unused approval from the previous term
+  cannot start B. A new leader can continue to observe an already reserved
+  run under its original approval. It cannot issue a replacement approval
+  or launch another process.
+- A missing or damaged checkpoint stops the adapter. Retain the original
+  fence, deadline and enrollment throughout the attempt.
+
+E51 uses a trusted supervisor for leadership changes. It keeps the frozen
+enrollment separate from the checksummed provider and coordinator snapshot.
+A local directory lock, file sync, atomic rename and directory sync protect
+updates on one host. The checksum detects accidental damage. This setup
+assumes trusted storage without rollback. It does not implement distributed
+leader election, cross-host persistence or controller failover.
+
 ## Ordinary exporter startup
 
 The optional [StandardProvider](../internal/fencing/start.go) capability
@@ -114,5 +141,5 @@ owner. The [policy tests](../internal/fencing/standard_test.go) exercise
 these decisions without touching a cluster.
 
 ```sh
-go test -race -run '^TestStandard' ./internal/fencing
+go test -race ./internal/fencing ./internal/recovery ./test/qemu
 ```

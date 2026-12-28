@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,7 +27,25 @@ func read(path string, dst any) error {
 	return json.Unmarshal(data, dst)
 }
 
+// Detect accidental corruption of either side of the E51 transaction.
+// The trusted lab directory supplies access control and serialization.
+func (r record) checksum() (string, error) {
+	r.Checksum = ""
+	b, err := json.Marshal(r)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(b)), nil
+}
+
 func (p *provider) save() error {
+	if p.state.Coordinator != nil {
+		sum, err := p.state.checksum()
+		if err != nil {
+			return err
+		}
+		p.state.Checksum = sum
+	}
 	tmp, err := os.CreateTemp(p.dir, ".pending-*")
 	if err != nil {
 		return err
@@ -49,7 +68,7 @@ func (p *provider) save() error {
 	return errors.Join(d.Sync(), d.Close())
 }
 
-func hardware(ctx context.Context, action string, op fencing.Operation) error {
+func hardware(ctx context.Context, dir *os.File, action string, op fencing.Operation) error {
 	data, err := json.Marshal(op)
 	if err != nil {
 		return err
@@ -59,6 +78,8 @@ func hardware(ctx context.Context, action string, op fencing.Operation) error {
 		script = "ci/safety/standard.py"
 	}
 	cmd := exec.CommandContext(ctx, "python3", "-Bu", script, action)
+	// Keep the flock alive if the coordinator exits during a hardware call.
+	cmd.ExtraFiles = []*os.File{dir}
 	cmd.Stdin = bytes.NewReader(data)
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	err = cmd.Run()
@@ -91,7 +112,7 @@ func (p *provider) invoke(ctx context.Context, action string, input []byte) erro
 			return err
 		}
 		return api.Fence(ctx, r)
-	case "advance", "grant-standard", "admit-standard":
+	case "checkpoint", "elect", "reset-standard", "advance", "grant-standard", "admit-standard":
 		return (standardProvider{p}).invokeStandard(ctx, action, input)
 	case "grant":
 		var r fencing.RecoveryRequest
@@ -123,7 +144,11 @@ func run() error {
 	if os.Getenv("SCENARIO") == "standard" {
 		lab = "e51"
 	}
-	p := provider{dir: filepath.Join(root, lab), hardware: hardware}
+	p := provider{dir: filepath.Join(root, lab)}
+	return p.execute(os.Args[1], input, lab)
+}
+
+func (p *provider) execute(action string, input []byte, lab string) error {
 	dir, err := os.Open(p.dir)
 	if err != nil {
 		return err
@@ -132,13 +157,15 @@ func run() error {
 	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX); err != nil {
 		return err
 	}
+	p.hardware = func(ctx context.Context, action string, op fencing.Operation) error {
+		return hardware(ctx, dir, action, op)
+	}
 	if err := read(filepath.Join(p.dir, "journal.json"), &p.approved); err != nil {
 		return err
 	}
-	if p.approved.Fence.Operation.ProviderID != lab || (lab == "e51") != (p.approved.Transfer != nil) {
+	if p.approved.Fence.Operation.ProviderID != lab || (lab == "e51") != (p.approved.SpecDigest != "") {
 		return fencing.ErrDenied
 	}
-	action := os.Args[1]
 	err = read(filepath.Join(p.dir, filename), &p.state)
 	if action == "enroll" {
 		if !errors.Is(err, os.ErrNotExist) {
@@ -146,6 +173,12 @@ func run() error {
 		}
 	} else if err != nil {
 		return err
+	} else if lab == "e51" {
+		if err := p.restore(); err != nil {
+			return err
+		}
+	} else if p.state.Coordinator != nil {
+		return fencing.ErrConflict
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()

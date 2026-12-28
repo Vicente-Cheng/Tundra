@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Vicente-Cheng/Tundra/internal/fencing"
+	"github.com/Vicente-Cheng/Tundra/internal/recovery"
 )
 
 // Only E51 opts into ordinary launches. The E48 probe remains recovery-only.
@@ -87,42 +88,96 @@ func (p standardProvider) AdmitStandard(ctx context.Context, start fencing.Stand
 	return p.save()
 }
 
+// restore runs under the directory lock before any E51 command except enroll.
+func (p *provider) restore() error {
+	c, j := p.state.Coordinator, p.approved
+	sum, err := p.state.checksum()
+	if err != nil {
+		return err
+	}
+	if c == nil || p.state.Checksum != sum || j.Recovery != nil || j.RunID == "" ||
+		j.Fence.Operation != p.state.Enrollment || p.state.Enrollment.ProviderID != "e51" ||
+		c.Transfer.Operation != p.state.Enrollment || c.Transfer.PlanDigest != j.PlanDigest ||
+		c.Transfer.SpecDigest != j.SpecDigest || !c.Transfer.Deadline.Equal(j.Fence.Decision.ExpiresAt) {
+		return fencing.ErrConflict
+	}
+	p.approved.Transfer = &c.Transfer
+	return nil
+}
+
+type command struct {
+	Version recovery.Version
+	View    fencing.StandardView
+	Request fencing.StandardRequest
+	Start   fencing.StandardStart
+}
+
 func (p standardProvider) invokeStandard(ctx context.Context, action string, input []byte) error {
-	t := p.approved.Transfer
-	if t == nil || p.approved.Recovery != nil || t.Operation.ProviderID != "e51" || t.Operation != p.state.Enrollment {
+	var cmd command
+	if err := json.Unmarshal(input, &cmd); err != nil {
+		return err
+	}
+	c := p.state.Coordinator
+	if c == nil {
 		return fencing.ErrDenied
 	}
 	switch action {
-	case "grant-standard":
-		var r fencing.StandardRequest
-		if err := json.Unmarshal(input, &r); err != nil {
+	case "checkpoint":
+		// Read-only discovery after a lost reply, including terminal states.
+	case "grant-standard", "admit-standard":
+		if err := c.CheckStart(cmd.Version); err != nil {
 			return err
 		}
-		return p.GrantStandard(ctx, r)
-	case "admit-standard":
-		var start fencing.StandardStart
-		if err := json.Unmarshal(input, &start); err != nil {
+		if action == "grant-standard" {
+			return p.GrantStandard(ctx, cmd.Request)
+		}
+		return p.AdmitStandard(ctx, cmd.Start)
+	default:
+		if err := p.coordinate(ctx, action, cmd); err != nil {
 			return err
 		}
-		return p.AdmitStandard(ctx, start)
 	}
-	// The supervisor owns the journal. It commits the returned transition
-	// under the same directory lock before dispatching any subsequent work.
-	var view fencing.StandardView
-	if err := json.Unmarshal(input, &view); err != nil {
+	return json.NewEncoder(os.Stdout).Encode(c)
+}
+
+// The directory lock covers the version check through durable publication
+// and dispatch. A failed write never returns an intent to the supervisor.
+func (p standardProvider) coordinate(ctx context.Context, action string, cmd command) error {
+	c := p.state.Coordinator
+	if err := c.Check(cmd.Version); err != nil {
 		return err
 	}
-	s, err := p.Observe(ctx, t.Operation)
-	now := time.Now()
-	intent := t.Advance(view, s, err, now)
-	if intent == fencing.RequestStandardStart {
-		decision := fencing.Decision{Ref: "start/" + t.Operation.ID, Term: 2, ExpiresAt: t.Deadline}
-		if err := t.ApproveStart(view, s, err, decision, now); err != nil {
+	if action == "elect" {
+		if err := c.Elect(cmd.Version); err != nil {
 			return err
 		}
+		return p.save()
 	}
-	return json.NewEncoder(os.Stdout).Encode(struct {
-		Transfer *fencing.StandardTransfer
-		Intent   fencing.StandardIntent
-	}{t, intent})
+	op := c.Transfer.Operation
+	s, err := p.Observe(ctx, op)
+	switch action {
+	case "reset-standard":
+		if err != nil {
+			return err
+		}
+		if err := c.ReserveResets(cmd.Version, s, time.Now()); err != nil {
+			return err
+		}
+		if err := p.save(); err != nil {
+			return err
+		}
+		return p.hardware(ctx, "reset", op)
+	case "advance":
+		if err == nil && c.Transfer.Phase == fencing.AwaitResets && cmd.View.ResetsConfirmed {
+			if receiptErr := p.hardware(ctx, "receipts", op); receiptErr != nil {
+				cmd.View.OutcomeUnknown = true
+			}
+		}
+		if err := c.Advance(cmd.Version, cmd.View, s, err, time.Now()); err != nil {
+			return err
+		}
+		return p.save()
+	default:
+		return fencing.ErrDenied
+	}
 }

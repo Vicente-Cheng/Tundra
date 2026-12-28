@@ -8,6 +8,7 @@ on:
       - ci/safety/**
       - test/qemu/**
       - internal/fencing/**
+      - internal/recovery/**
       - ci/granted/**
       - ci/nlm/**
       - ci/recovery/io_probe.py

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/netip"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,6 +37,11 @@ func setupLab(t *testing.T, id string) *lab {
 	l := &lab{calls: map[string]int{}}
 	l.dir = t.TempDir()
 	l.approved.Fence = fencing.FenceRequest{Operation: op, Decision: fencing.Decision{Ref: "hold", Term: 1, ExpiresAt: time.Now().Add(time.Minute)}}
+	if id == "e51" {
+		l.approved.RunID = "launch"
+		l.approved.PlanDigest = "both-clients"
+		l.approved.SpecDigest = "sha256:" + strings.Repeat("a", 64)
+	}
 	l.hardware = func(_ context.Context, action string, got fencing.Operation) error {
 		if got != op {
 			t.Fatal("hardware received a different operation")
