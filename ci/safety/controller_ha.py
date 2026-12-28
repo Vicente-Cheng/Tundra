@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import threading
+import time
 import uuid
 
 from fixture import LAB, require, run, wait
@@ -93,6 +94,7 @@ class ControllerLab:
         mode = os.environ["TUNDRA_MANAGER_MODE"]
         require(mode in ("restart", "steady"), "invalid manager mode")
         self.restart_manager = mode == "restart"
+        self.decisions = {}
         self.experiment = "E53" if self.restart_manager else "E54"
 
     def journal(self):
@@ -177,7 +179,7 @@ class ControllerLab:
             return (ha.get("operationID") == version["OperationID"] and ha.get("phase") == phase
                     and ha.get("term") == str(version["Term"]) and ha.get("revision") == str(version["Revision"]))
 
-        wait(observed, timeout=45)
+        wait(observed, timeout=45, interval=0.2)
         require(not self.export.get("deployments")["items"], "ordinary Deployment bypassed provider")
         print(self.experiment, "manager confirmed", phase, version, flush=True)
 
@@ -193,21 +195,24 @@ class ControllerLab:
         record = self.journal()
         require(json.loads(record["data"][CHECKPOINT]) == old, "provider checkpoint changed")
         status = call("observe", view["Operation"])
+        began = time.monotonic_ns()
         self.publish(record, "observation.json", dict(Version=version, ObservedAt=now(), View=view, Status=status))
 
         def consumed():
             data = self.journal()["data"]
             return "observation.json" not in data and json.loads(data[CHECKPOINT])
 
-        result = wait(consumed, timeout=45)
+        result = wait(consumed, timeout=45, interval=0.2)
+        elapsed = (time.monotonic_ns() - began) / 1e6
         validate_decision(old, result, phase, intent)
+        self.decisions[intent or phase] = elapsed
         self.confirm(result)
         require(wait(leader) == self.manager, "untracked leadership change")
         require(call("checkpoint", {}) == result, "provider did not accept manager decision")
         self.checkpoint = result
         return result
 
-    def resume(self, saved):
+    def resume(self, saved, mark):
         self.confirm(saved)
         require(saved["ResetsReserved"] and saved["Transfer"]["Phase"] == "AwaitResets", "wrong restart window")
         if not self.restart_manager:
@@ -216,15 +221,19 @@ class ControllerLab:
             self.checkpoint = saved
             return saved["Version"]
 
+        mark("manager restart requested")
         run(*SYSTEM, "rollout", "restart", "deployment/tundra")
         run(*SYSTEM, "rollout", "status", "deployment/tundra", "--timeout=150s", timeout=160)
-        replacement = wait(leader)
+        mark("manager rollout complete")
+        replacement = wait(leader, interval=0.2)
+        mark("new Lease holder observed")
         require(all(a != b for a, b in zip(self.manager, replacement)), "manager Pod or Lease holder unchanged")
         require(call("checkpoint", {}) == saved, "restart lost progress or repeated a reset")
         print("E53 manager Pod and Lease holder changed", self.manager, "->", replacement, flush=True)
         self.manager = replacement
         self.checkpoint = call("elect", {"Version": saved["Version"]})
         self.confirm(self.checkpoint)
+        mark("new term confirmed")
         return self.checkpoint["Version"]
 
     def finish(self, run_id):
