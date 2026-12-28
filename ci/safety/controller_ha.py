@@ -1,4 +1,4 @@
-"""E53 provider adapter. Only the deployed manager advances the policy."""
+"""E53 and E54 provider adapter. Only the deployed manager advances the policy."""
 
 from datetime import datetime, timezone
 import json
@@ -89,6 +89,12 @@ def validate_decision(previous, current, phase, intent):
 class ControllerLab:
     reporter = None
 
+    def __init__(self):
+        mode = os.environ["TUNDRA_MANAGER_MODE"]
+        require(mode in ("restart", "steady"), "invalid manager mode")
+        self.restart_manager = mode == "restart"
+        self.experiment = "E53" if self.restart_manager else "E54"
+
     def journal(self):
         record = system_get("configmap/" + self.name)
         require(record["metadata"]["uid"] == self.uid and not record["metadata"].get("deletionTimestamp"),
@@ -102,7 +108,7 @@ class ControllerLab:
         run(*SYSTEM, "patch", "configmap/" + self.name, "--type=merge", "-p", json.dumps(patch))
 
     def start(self, export):
-        require(export.ns == LAB and os.environ["SCENARIO"] == "controller", "requires the E53 lab")
+        require(export.ns == LAB and os.environ["SCENARIO"] == "controller", "requires the controller lab")
         self.export = export
         self.manager = wait(leader)
         run(*export.k, "wait", "--for=jsonpath={.status.conditions[0].reason}=HAProviderPending",
@@ -173,7 +179,7 @@ class ControllerLab:
 
         wait(observed, timeout=45)
         require(not self.export.get("deployments")["items"], "ordinary Deployment bypassed provider")
-        print("E53 manager confirmed", phase, version, flush=True)
+        print(self.experiment, "manager confirmed", phase, version, flush=True)
 
     def enrolled(self):
         self.checkpoint = call("checkpoint", {})
@@ -201,9 +207,15 @@ class ControllerLab:
         self.checkpoint = result
         return result
 
-    def restart(self, saved):
+    def resume(self, saved):
         self.confirm(saved)
         require(saved["ResetsReserved"] and saved["Transfer"]["Phase"] == "AwaitResets", "wrong restart window")
+        if not self.restart_manager:
+            require(wait(leader) == self.manager, "unexpected manager change after resets")
+            require(call("checkpoint", {}) == saved, "reset reservation changed")
+            self.checkpoint = saved
+            return saved["Version"]
+
         run(*SYSTEM, "rollout", "restart", "deployment/tundra")
         run(*SYSTEM, "rollout", "status", "deployment/tundra", "--timeout=150s", timeout=160)
         replacement = wait(leader)
@@ -221,4 +233,5 @@ class ControllerLab:
         status = self.export.get(EXPORT)["status"]
         require(status["ha"]["phase"] == "Available" and status["endpoint"]["server"] == self.export.address,
                 "controller did not restore the original endpoint")
-        print("E53 controller published the reserved run on the original ClusterIP", flush=True)
+        require(wait(leader) == self.manager, "manager changed before publication")
+        print(self.experiment, "controller published the reserved run on the original ClusterIP", flush=True)
