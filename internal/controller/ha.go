@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
+	"strings"
 	"time"
 
 	api "github.com/Vicente-Cheng/Tundra/api/v1alpha1"
@@ -14,14 +15,43 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const (
+	journalIndex   = "standardHAJournal"
+	journalPrefix  = "tundra-ha-"
 	checkpointKey  = "checkpoint.json"
 	observationKey = "observation.json"
 	servingKey     = "serving.json"
 )
+
+func referencedJournal(obj client.Object) []string {
+	e := obj.(*api.NFSExport)
+	if e.Spec.HAMode != "Standard" || e.UID == "" {
+		return nil
+	}
+	return []string{journalPrefix + string(e.UID)}
+}
+
+// The provider journal has no cross-namespace owner reference. Use the event
+// only to wake the export. Reconciliation re-reads and validates the journal.
+func (r *NFSExportReconciler) journalRequests(ctx context.Context, obj client.Object) []ctrl.Request {
+	if obj.GetNamespace() != r.HANamespace || !strings.HasPrefix(obj.GetName(), journalPrefix) {
+		return nil
+	}
+	var exports api.NFSExportList
+	if err := r.List(ctx, &exports, client.MatchingFields{journalIndex: obj.GetName()}); err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "Cannot find HA export for journal")
+		return nil
+	}
+	var requests []ctrl.Request
+	for i := range exports.Items {
+		requests = append(requests, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&exports.Items[i])})
+	}
+	return requests
+}
 
 // Only the infrastructure adapter writes observations. Each describes one
 // exact journal version and may be consumed by a single successful patch.
@@ -47,7 +77,7 @@ func fresh(at, now time.Time) bool {
 
 func (r *NFSExportReconciler) reconcileHA(ctx context.Context, e *api.NFSExport, svc *core.Service) (*api.Endpoint, string, string, error) {
 	h := e.Status.HA
-	key := client.ObjectKey{Namespace: r.HANamespace, Name: "tundra-ha-" + string(e.UID)}
+	key := client.ObjectKey{Namespace: r.HANamespace, Name: journalPrefix + string(e.UID)}
 	var journal core.ConfigMap
 	if err := r.Reader.Get(ctx, key, &journal); err != nil {
 		if apierrors.IsNotFound(err) && h.JournalUID == "" {
