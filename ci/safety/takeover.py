@@ -52,7 +52,7 @@ def adopt(t, export, old, op):
     qemu.require_offline(t, op)
 
 
-def reject_substitution(t, start):
+def reject_substitution(t, start, version):
     def substitute(before, after):
         path = "/spec/containers/0/image"
         patch = [{"op": "test", "path": "/metadata/uid", "value": start["Writer"]["PodUID"]},
@@ -62,7 +62,7 @@ def reject_substitution(t, start):
 
     image = os.environ["TUNDRA_EXPORTER_IMAGE"]
     substitute(image, qemu.IMAGE)
-    call("admit-standard", start, reject=True)
+    call("admit-standard", {"Version": version, "Start": start}, reject=True)
     substitute(qemu.IMAGE, image)
     status = call("observe", start["Operation"])
     require(status["Standard"]["RunID"] == "", "rejection consumed the grant")
@@ -93,9 +93,8 @@ def exercise(t, export, control, original, probe):
     expires = (datetime.now(timezone.utc) + timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
     fence = {"Operation": op, "Decision": {"Ref": "hold/" + attempt, "Term": 1, "ExpiresAt": expires}}
     identity = {"Operation": op, "SpecDigest": digest, "PlanDigest": qemu.plan_digest(plans)}
-    journal = {"Fence": fence, "Plans": plans, "RunID": run_id,
-               "Transfer": dict(identity, Phase="AwaitFence", Deadline=expires)}
-    publish(directory, journal)
+    publish(directory, {"Fence": fence, "Plans": plans, "RunID": run_id,
+                        "SpecDigest": digest, "PlanDigest": identity["PlanDigest"]})
     call("enroll", op)
     t.k("exec", "holder", "--", "python3", "-c",
         "import os,sys; f=open('/data/committed','x'); f.write(sys.argv[1]); f.flush(); os.fsync(f.fileno())",
@@ -116,38 +115,54 @@ def exercise(t, export, control, original, probe):
     fenced.guard(t, export, pins)
     for node in fenced.CLIENTS:
         require(fenced.remote(t, node, read=pair) == plans[node], f"{node} changed plan")
-    # The lab supervisor is the sole client and journal administrator.
+    # Only the initial enrollment is published by the supervisor.
+    version = call("checkpoint", {})["Version"]
     view = dict(identity, AdmissionClosed=True, BackendGone=True, ClientsPrepared=True)
 
     def advance(phase, intent=""):
-        result = call("advance", view)
+        nonlocal version
+        result = call("advance", {"Version": version, "View": view})
+        version = result["Version"]
         current = result["Transfer"]
-        journal["Transfer"] = current
-        publish(directory, journal)
         require((current["Phase"], result["Intent"]) == (phase, intent),
                 f"unexpected policy result {current['Phase']} {current['Reason']}")
         mark(phase + " " + intent)
         return current
 
+    before = version
     advance("AwaitResets", "RequestResets")
-    for node in fenced.CLIENTS:
-        fenced.guard(t, export, pins)
-        status = call("observe", op)
-        require(not status.get("Standard") and not status.get("Recovery"), "grant before resets")
-        require(fenced.remote(t, node, commit=(*pair, "both", plans[node]), save=attempt) == [2049, 4045],
-                "partial client reset")
+    call("advance", {"Version": before, "View": view}, reject=True)
+    # Deliberately discard the response. A fresh process must discover the
+    # reservation on disk and recover the original receipts from both kernels.
+    call("reset-standard", {"Version": version})
+    saved = call("checkpoint", {})
+    require(saved["ResetsReserved"] and saved["Transfer"]["Deadline"] == expires, "lost reservation")
+    previous = saved["Version"]
+    version = call("elect", {"Version": previous})["Version"]
+    require(version["Term"] == previous["Term"] + 1, "leader did not change")
+    stale = dict(version, Term=previous["Term"])
+    call("advance", {"Version": stale, "View": view}, reject=True)
+    call("reset-standard", {"Version": version}, reject=True)
     qemu.verify_receipts(t, op, plans)
+    print(f"E51 term {version['Term']} recovered both reset receipts without replay")
     view.update(ResetsConfirmed=True, OldTransportsGone=True)
     request = advance("AwaitStart", "RequestStandardStart")["Approval"]
-    call("grant-standard", dict(request, Decision=dict(request["Decision"], Term=1)), reject=True)
-    call("grant-standard", request)
-    call("grant-standard", request)
+    require(request["Decision"]["Term"] == version["Term"], "stale approval")
+    grant = {"Version": version, "Request": request}
+    stale_request = dict(request, Decision=dict(request["Decision"], Term=previous["Term"]))
+    call("grant-standard", dict(grant, Request=stale_request), reject=True)
+    call("grant-standard", grant)
+    call("grant-standard", grant)
     granted = advance("AwaitStart")
     launch = {"Operation": op, "Writer": op["Successor"], "SpecDigest": digest,
               "Ref": granted["StartRef"], "RunID": run_id}
-    reject_substitution(t, launch)
-    call("admit-standard", launch)
-    call("admit-standard", launch, reject=True)
+    reject_substitution(t, launch, version)
+    admission = {"Version": version, "Start": launch}
+    call("admit-standard", admission)
+    call("admit-standard", admission, reject=True)
+    version = call("elect", {"Version": version})["Version"]
+    call("admit-standard", dict(admission, Version=version), reject=True)
+    print(f"E51 term {version['Term']} observing the original run after leadership change")
     attaching = int((directory / "attaching").read_text())
     mark("attaching", start, attaching)
     export.refresh("server-b")

@@ -37,7 +37,7 @@ def call(action, payload, reject=False):
                            stdout=subprocess.PIPE, timeout=210)
     require(child.returncode == (2 if reject else 0), f"{action} unexpected exit {child.returncode}")
     print(f"Fresh provider process {action}: {'rejected' if reject else 'OK'}", flush=True)
-    if action in ("observe", "advance") and not reject:
+    if action in ("observe", "checkpoint", "elect", "advance") and not reject:
         return json.loads(child.stdout)
 
 
