@@ -9,24 +9,28 @@ import (
 	"time"
 
 	"github.com/Vicente-Cheng/Tundra/internal/fencing"
+	"github.com/Vicente-Cheng/Tundra/internal/recovery"
 )
 
-// Only the trusted lab coordinator writes decisions. The CLI request on stdin
-// cannot create or update them.
+// E51 freezes enrollment once. Its current transfer is resolved separately
+// from the durable checkpoint, never from a caller-supplied approval.
 type journal struct {
-	Fence    fencing.FenceRequest
-	Recovery *fencing.RecoveryRequest
-	Transfer *fencing.StandardTransfer
-	RunID    string
+	Fence                  fencing.FenceRequest
+	Recovery               *fencing.RecoveryRequest
+	Transfer               *fencing.StandardTransfer `json:"-"`
+	PlanDigest, SpecDigest string
+	RunID                  string
 }
 
 type record struct {
-	Enrollment fencing.Operation
-	Epoch      uint64
-	InFlight   string
-	Fence      *fencing.FenceRequest
-	Status     fencing.Status
-	Attached   bool
+	Enrollment  fencing.Operation
+	Epoch       uint64
+	InFlight    string
+	Fence       *fencing.FenceRequest
+	Status      fencing.Status
+	Attached    bool
+	Coordinator *recovery.Checkpoint `json:",omitempty"`
+	Checksum    string               `json:",omitempty"`
 }
 
 type provider struct {
@@ -49,6 +53,13 @@ func (p *provider) enroll(ctx context.Context, op fencing.Operation) error {
 		return err
 	}
 	p.state = record{Enrollment: op, Epoch: op.PreviousEpoch}
+	if op.ProviderID == "e51" {
+		c, err := recovery.Begin(p.approved.Fence, p.approved.PlanDigest, p.approved.SpecDigest, time.Now())
+		if err != nil {
+			return err
+		}
+		p.state.Coordinator = &c
+	}
 	return p.save()
 }
 
@@ -74,6 +85,9 @@ func (p *provider) Fence(ctx context.Context, r fencing.FenceRequest) error {
 	}
 	if p.state.Fence != nil {
 		return r.Check(*p.state.Fence, time.Now())
+	}
+	if c := p.state.Coordinator; c != nil && c.Version.Term != r.Decision.Term {
+		return fencing.ErrConflict
 	}
 	if p.state.Epoch != op.PreviousEpoch || p.approved.Recovery != nil {
 		return fencing.ErrConflict
