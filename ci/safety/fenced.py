@@ -134,7 +134,7 @@ def verify(t, export, new, marker, start, detached, attaching, mark, timing):
         raise
     print(t.GRACE, t.EXPECTED, flush=True)
     mark("grace confirmed", start)
-    # E53 must prove post-grace I/O before the controller can publish Ready.
+    # Controller tests must prove post-grace I/O before the controller can publish Ready.
     if not export.driver:
         export.ready()
     report = json.loads(t.k("exec", "holder", "--", "timeout", "420", "sh", "-ec",

@@ -1,4 +1,4 @@
-"""E51 and E53. Run Standard HA decisions against the disposable QEMU lab."""
+"""E51, E53 and E54. Run Standard HA decisions against the disposable QEMU lab."""
 
 from datetime import datetime, timedelta, timezone
 import json
@@ -90,7 +90,7 @@ def grace_summary(t, logs):
 
 def exercise(t, export, control, original, probe):
     driver = export.driver
-    experiment = "E53" if driver else "E51"
+    experiment = driver.experiment if driver else "E51"
     scenario = "controller" if driver else "standard"
     require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and os.environ.get("SCENARIO") == scenario
             and export.ns == LAB and control.ns == OTHER, "disposable Standard HA lab required")
@@ -135,7 +135,7 @@ def exercise(t, export, control, original, probe):
     fenced.guard(t, export, pins)
     for node in fenced.CLIENTS:
         require(fenced.remote(t, node, read=pair) == plans[node], f"{node} changed plan")
-    # The manager consumes one versioned observation per decision in E53.
+    # The manager consumes one versioned observation per decision.
     version = call("checkpoint", {})["Version"]
     view = dict(identity, AdmissionClosed=True, BackendGone=True, ClientsPrepared=True)
 
@@ -161,9 +161,12 @@ def exercise(t, export, control, original, probe):
     saved = call("checkpoint", {})
     require(saved["ResetsReserved"] and saved["Transfer"]["Deadline"] == expires, "lost reservation")
     previous = saved["Version"]
-    version = driver.restart(saved) if driver else call("elect", {"Version": previous})["Version"]
-    require(version["Term"] == previous["Term"] + 1, "leader did not change")
-    stale = dict(version, Term=previous["Term"])
+    version = driver.resume(saved) if driver else call("elect", {"Version": previous})["Version"]
+    changed = not driver or driver.restart_manager
+    require(version["Term"] == previous["Term"] + int(changed), "unexpected leadership term")
+    # With a steady leader there is no previous term. Reject a future one.
+    wrong_term = previous["Term"] if changed else version["Term"] + 1
+    stale = dict(version, Term=wrong_term)
     if driver:
         call("reset-standard", {"Version": stale}, reject=True)
     else:
@@ -175,7 +178,7 @@ def exercise(t, export, control, original, probe):
     request = advance("AwaitStart", "RequestStandardStart")["Approval"]
     require(request["Decision"]["Term"] == version["Term"], "stale approval")
     grant = {"Version": version, "Request": request}
-    stale_request = dict(request, Decision=dict(request["Decision"], Term=previous["Term"]))
+    stale_request = dict(request, Decision=dict(request["Decision"], Term=wrong_term))
     call("grant-standard", dict(grant, Request=stale_request), reject=True)
     call("grant-standard", grant)
     call("grant-standard", grant)

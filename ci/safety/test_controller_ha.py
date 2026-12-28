@@ -43,3 +43,23 @@ class ControllerHATests(unittest.TestCase):
         for holder, pods in (("old_id", [pod]), ("manager_id", [pod, pod]), ("manager_id", [pod])):
             get.side_effect = [{"spec": {"holderIdentity": holder}}, {"items": pods}]
             self.assertEqual(ha.leader(), ("new", "manager_id") if holder == "manager_id" and len(pods) == 1 else None)
+
+    @patch.dict(ha.os.environ, TUNDRA_MANAGER_MODE="steady")
+    @patch("controller_ha.run")
+    @patch("controller_ha.call")
+    @patch("controller_ha.leader")
+    def test_steady_manager_keeps_the_same_reservation_and_term(self, leader, call, run):
+        lab = ha.ControllerLab()
+        self.assertEqual(lab.experiment, "E54")
+        lab.manager = leader.return_value = ("manager", "holder")
+        saved = {"Version": {"Term": 1, "Revision": 3}, "ResetsReserved": True,
+                 "Transfer": {"Phase": "AwaitResets"}}
+        call.return_value = saved
+        with patch.object(lab, "confirm"):
+            self.assertEqual(lab.resume(saved), saved["Version"])
+            self.assertEqual(lab.checkpoint, saved)
+            call.assert_called_once_with("checkpoint", {})
+            run.assert_not_called()
+            leader.return_value = ("replacement", "other")
+            with self.assertRaises(RuntimeError):
+                lab.resume(saved)
