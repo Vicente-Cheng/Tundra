@@ -25,10 +25,11 @@ import (
 
 type NFSExportReconciler struct {
 	client.Client
-	Scheme     *runtime.Scheme
-	Reader     client.Reader
-	Image      string
-	clientList string
+	Scheme      *runtime.Scheme
+	Reader      client.Reader
+	Image       string
+	clientList  string
+	HANamespace string
 }
 
 // +kubebuilder:rbac:groups=storage.polr.io,resources=nfsexports,verbs=get;list;watch
@@ -70,11 +71,28 @@ func (r *NFSExportReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if e.Spec.HAMode == "Standard" && r.HANamespace != "" {
+		// Provider records are outside the export namespace and have no owner.
+		return ctrl.Result{RequeueAfter: 3 * time.Second}, nil
+	}
 	// Also observe EndpointSlice, Pod scheduling and volume-attach changes.
 	return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
 }
 
 func (r *NFSExportReconciler) sync(ctx context.Context, e *api.NFSExport) (*api.Endpoint, string, string, error) {
+	if e.Spec.HAMode == "Standard" {
+		if r.HANamespace == "" {
+			return nil, "HADisabled", "Standard HA is disabled on this controller", nil
+		}
+		if !lockingEnabled(e) || e.Spec.Service.Type == "LoadBalancer" {
+			return nil, "HAInvalid", "Standard HA requires locking and ClusterIP", nil
+		}
+		if e.Status.HA == nil {
+			e.Status.HA = &api.HAStatus{}
+		}
+	} else if e.Status.HA != nil || (e.Spec.HAMode != "" && e.Spec.HAMode != "Disabled") {
+		return nil, "HAInvalid", "Refusing to change writer management", nil
+	}
 	var pvc core.PersistentVolumeClaim
 	err := r.Reader.Get(ctx, client.ObjectKey{Namespace: e.Namespace, Name: e.Spec.Source.PersistentVolumeClaim.ClaimName}, &pvc)
 	if apierrors.IsNotFound(err) {
@@ -119,7 +137,19 @@ func (r *NFSExportReconciler) sync(ctx context.Context, e *api.NFSExport) (*api.
 
 	// NSM must identify the server by the address clients mount.
 	svc := desiredService(e)
-	if err := r.apply(ctx, e, svc); err != nil {
+	if e.Status.HA != nil && e.Status.HA.ServiceUID != "" {
+		key := client.ObjectKeyFromObject(svc)
+		svc = &core.Service{}
+		if err := r.Reader.Get(ctx, key, svc); err != nil {
+			return nil, "HAServiceLost", "Restore the pinned Service", client.IgnoreNotFound(err)
+		}
+		if string(svc.UID) != e.Status.HA.ServiceUID || !metav1.IsControlledBy(svc, e) ||
+			!svc.DeletionTimestamp.IsZero() || svc.Spec.Type != core.ServiceTypeClusterIP ||
+			!equality.Semantic.DeepEqual(svc.Spec.Ports, desiredService(e).Spec.Ports) ||
+			!svc.Spec.PublishNotReadyAddresses || !equality.Semantic.DeepEqual(svc.Spec.Selector, childMeta(e).Labels) {
+			return nil, "HAServiceChanged", "Pinned Service identity or routing changed", nil
+		}
+	} else if err := r.apply(ctx, e, svc); err != nil {
 		return nil, "", "", err
 	}
 	if lockingEnabled(e) && (svc.Spec.ClusterIP == "" || svc.Spec.ClusterIP == core.ClusterIPNone) {
@@ -127,6 +157,16 @@ func (r *NFSExportReconciler) sync(ctx context.Context, e *api.NFSExport) (*api.
 	}
 	config := exportConfig(e, r.clientList, svc.Spec.ClusterIP)
 	cm := &core.ConfigMap{ObjectMeta: childMeta(e), Data: map[string]string{"config.toml": config}}
+	if e.Status.HA != nil {
+		if err := r.apply(ctx, e, cm); err != nil {
+			return nil, "", "", err
+		}
+		if e.Status.HA.ServiceUID == "" {
+			e.Status.HA.ServiceUID = string(svc.UID)
+			return nil, "Initializing", "Recording Standard HA Service identity", nil
+		}
+		return r.reconcileHA(ctx, e, svc)
+	}
 	deploy := desiredDeployment(e, r.Image, config)
 	for _, obj := range []client.Object{cm, deploy} {
 		if err := r.apply(ctx, e, obj); err != nil {
@@ -181,6 +221,10 @@ func (r *NFSExportReconciler) sync(ctx context.Context, e *api.NFSExport) (*api.
 }
 
 func (r *NFSExportReconciler) stop(ctx context.Context, e *api.NFSExport) error {
+	if e.Spec.HAMode == "Standard" {
+		// Only the provider may change a writer's lifecycle.
+		return nil
+	}
 	var d app.Deployment
 	err := r.Get(ctx, client.ObjectKey{Namespace: e.Namespace, Name: resourceName(e)}, &d)
 	if err != nil {
