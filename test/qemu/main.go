@@ -54,7 +54,11 @@ func hardware(ctx context.Context, action string, op fencing.Operation) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, "python3", "-Bu", "ci/safety/qemu.py", action)
+	script := "ci/safety/qemu.py"
+	if os.Getenv("SCENARIO") == "standard" {
+		script = "ci/safety/standard.py"
+	}
+	cmd := exec.CommandContext(ctx, "python3", "-Bu", script, action)
 	cmd.Stdin = bytes.NewReader(data)
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	err = cmd.Run()
@@ -87,6 +91,8 @@ func (p *provider) invoke(ctx context.Context, action string, input []byte) erro
 			return err
 		}
 		return api.Fence(ctx, r)
+	case "advance", "grant-standard", "admit-standard":
+		return (standardProvider{p}).invokeStandard(ctx, action, input)
 	case "grant":
 		var r fencing.RecoveryRequest
 		if err := json.Unmarshal(input, &r); err != nil {
@@ -113,7 +119,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	p := provider{dir: filepath.Join(root, "e48"), hardware: hardware}
+	lab := "e48"
+	if os.Getenv("SCENARIO") == "standard" {
+		lab = "e51"
+	}
+	p := provider{dir: filepath.Join(root, lab), hardware: hardware}
 	dir, err := os.Open(p.dir)
 	if err != nil {
 		return err
@@ -124,6 +134,9 @@ func run() error {
 	}
 	if err := read(filepath.Join(p.dir, "journal.json"), &p.approved); err != nil {
 		return err
+	}
+	if p.approved.Fence.Operation.ProviderID != lab || (lab == "e51") != (p.approved.Transfer != nil) {
+		return fencing.ErrDenied
 	}
 	action := os.Args[1]
 	err = read(filepath.Join(p.dir, filename), &p.state)

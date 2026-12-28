@@ -14,6 +14,7 @@ import faults
 import ordinary
 import partition
 import provider
+import takeover
 
 sys.path.insert(0, "ci/granted")
 sys.path.insert(0, "lab28/ci/failover")
@@ -136,6 +137,8 @@ def recover(policy, export, scenario, control=None):
     elif scenario == "ordinary":
         ordinary.exercise(transfer, export, control, original)
         return
+    elif scenario == "standard":
+        summary(takeover.exercise(transfer, export, control, original, probe))
     elif scenario == "provider":
         provider.exercise(transfer, export, control, probe)
         return
@@ -161,7 +164,7 @@ def recover(policy, export, scenario, control=None):
                        check=True, env={**os.environ, "TUNDRA_RESET_STALE": str(scenario == "reset").lower()})
         node = "server-b"
     require(identity(export.uid) == original, "CSI clients, mounts or export identity changed")
-    if scenario != "heal":
+    if scenario not in ("heal", "standard"):
         export.refresh(node)
     probe("busy")
     handoffs(policy, [export], "fcntl", held=2)
@@ -174,7 +177,7 @@ def recover(policy, export, scenario, control=None):
 
 def main(scenario):
     require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "disposable lab required")
-    isolated = ("ordinary", "provider", *fenced.PORTS, *faults.SCENARIOS, *partition.SCENARIOS)
+    isolated = ("standard", "ordinary", "provider", *fenced.PORTS, *faults.SCENARIOS, *partition.SCENARIOS)
     require(scenario in ("multi", "planned", "restart", "loss", "reset", *isolated), "unknown scenario")
     policy = Agent(scenario == "multi")
     try:

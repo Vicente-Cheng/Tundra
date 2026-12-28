@@ -88,6 +88,8 @@ jobs:
             name: E47 / fenced writer rejoins after transfer
           - scenario: provider
             name: E48 / QEMU fencing provider restart
+          - scenario: standard
+            name: E51 / Standard HA fenced takeover
           - scenario: ordinary
             name: E49 / negative control for ordinary startup with missing reclaims
     name: Agent / ${{ matrix.name }}
@@ -109,11 +111,11 @@ jobs:
           sparse-checkout: ci/failover
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
-        if: matrix.scenario == 'provider'
+        if: matrix.scenario == 'provider' || matrix.scenario == 'standard'
         with:
           go-version-file: go.mod
       - name: Build the lab-only fencing provider
-        if: matrix.scenario == 'provider'
+        if: matrix.scenario == 'provider' || matrix.scenario == 'standard'
         run: go build -o bin/qemu-provider ./test/qemu
       - name: Prepare instrumented controller and pinned transfer helpers
         run: |

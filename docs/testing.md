@@ -690,3 +690,42 @@ overhead. It is an upper bound on when both outcomes were observable,
 not an exact grace duration. Compare repeated runs before drawing latency
 conclusions. Run `python3 -B -m unittest discover -s ci/compare` locally
 to check the evidence parser.
+
+### Standard HA takeover
+
+[Callback safety](../.github/workflows/callback-safety.yml) runs E51 on
+three Linux kernels. A and B are QEMU guests with separate boot disks.
+C holds flock and POSIX locks on a CSI mount. B is both the peer client
+and the successor. Both clients use the original ClusterIP throughout.
+
+1. Create a gated, single-run Pod from the exporter template. Keep it
+   outside the Service until A is gone. Pin its UID, launch ID, spec,
+   resolved configuration, signing key and both volume identities.
+2. Cut power to A through the provider. Confirm process exit and both
+   disk releases before applying the shutdown taint. Let the original
+   ReplicaSet adopt the pinned Pod. A separate taint on B excludes normal
+   Deployment replacements. Stop if adoption fails or any Pod runs early.
+3. Run the [Standard HA policy](standard-ha.md) against fresh observations.
+   Require its reset intent before resetting the four pinned sockets.
+   Verify both clients' receipts and old socket absence before approval.
+4. Reject a stale term and a changed image on the same Pod. Replay grant
+   issuance across processes. Persist the run reservation before attaching
+   both disks. Recheck the spec and remove the gate with a conditional
+   patch. Reject another admission for the same run.
+5. Check the serving process and its container ID. Require the observed
+   grace report to show both clients notified, both reclaims granted and
+   zero refusals. Verify committed data, fresh post-grace I/O, both routes
+   on both client kernels and unchanged CSI mounts. Require Available,
+   exclusion until release, a fresh GRANTED callback and both locks free
+   after release. Verify the independent export and clean up.
+
+Report first verified holder I/O from power loss and from confirmed
+fencing separately. These measurements include lab orchestration time.
+E51 requires two reclaims because it controls the exact two locks.
+Available alone makes no such assertion for arbitrary applications.
+
+The supervisor controls all clients, Pod changes and journal writes in
+the disposable cluster. A launch ID binds one Never-restart Pod to its
+observed container. The directory lock, QEMU image locks and scheduling
+gate exercise the protocol within this lab. The production controller
+does not implement this admission path.

@@ -21,8 +21,13 @@ var errHardware = errors.New("infrastructure unavailable")
 
 func setup(t *testing.T) *lab {
 	t.Helper()
+	return setupLab(t, "e48")
+}
+
+func setupLab(t *testing.T, id string) *lab {
+	t.Helper()
 	op := fencing.Operation{
-		ProviderID: "e48", ClusterID: "cluster", ID: "transfer", ExportUID: "export", Generation: 1,
+		ProviderID: id, ClusterID: "cluster", ID: "transfer", ExportUID: "export", Generation: 1,
 		ServiceUID: "service", ClusterIP: netip.MustParseAddr("10.43.1.1"), ExportPath: "/data", HandleKeyDigest: "digest",
 		Data: fencing.Volume{ClaimUID: "data", VolumeID: "1"}, State: fencing.Volume{ClaimUID: "state", VolumeID: "2"},
 		Source: fencing.Writer{NodeUID: "a", InstanceID: "vm-a", PodUID: "writer"}, SourceIP: netip.MustParseAddr("10.42.1.1"),
