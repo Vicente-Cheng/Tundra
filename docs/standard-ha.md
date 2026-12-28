@@ -63,8 +63,8 @@ Never repeat an uncertain reset or extend the deadline on retry.
 ## Ordinary exporter startup
 
 The optional [StandardProvider](../internal/fencing/start.go) capability
-requires a separate decision for one ordinary exporter run. The Go tests
-simulate its implementation. The [E48 provider](testing.md#qemu-fencing-provider-restart)
+requires a separate decision for one ordinary exporter run. The [E51 lab](testing.md#standard-ha-takeover)
+exercises it with a single gated exporter. The [E48 provider](testing.md#qemu-fencing-provider-restart)
 still admits only its read-only probe. If the capability is absent, keep
 the successor offline.
 
