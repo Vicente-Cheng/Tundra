@@ -56,10 +56,10 @@ class ControllerHATests(unittest.TestCase):
                  "Transfer": {"Phase": "AwaitResets"}}
         call.return_value = saved
         with patch.object(lab, "confirm"):
-            self.assertEqual(lab.resume(saved), saved["Version"])
+            self.assertEqual(lab.resume(saved, self.fail), saved["Version"])
             self.assertEqual(lab.checkpoint, saved)
             call.assert_called_once_with("checkpoint", {})
             run.assert_not_called()
             leader.return_value = ("replacement", "other")
             with self.assertRaises(RuntimeError):
-                lab.resume(saved)
+                lab.resume(saved, self.fail)

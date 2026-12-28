@@ -88,6 +88,7 @@ def launch(t, work, journal, op):
     (directory / "attaching").write_text(str(time.monotonic_ns()))
     subprocess.run([sys.executable, "ci/failover/disks.py", "attach", "server-b"], check=True)
     returning.check_owner(work, "server-b")
+    (directory / "attached").write_text(str(time.monotonic_ns()))
     qemu.verify_receipts(t, op, journal["Plans"])
     pod, digest = target(op, journal["RunID"], False)
     require(digest == approval["SpecDigest"], "workload changed after attachment")
@@ -96,8 +97,10 @@ def launch(t, work, journal, op):
     patch = [{"op": "test", "path": "/metadata/uid", "value": op["Successor"]["PodUID"]},
              {"op": "test", "path": "/spec", "value": pod["spec"]},
              {"op": "remove", "path": "/spec/schedulingGates"}]
+    (directory / "gate requested").write_text(str(time.monotonic_ns()))
     t.k("patch", "pod/" + POD, "--type=json", "-p", json.dumps(patch))
     t.k("wait", "--for=condition=Ready", "pod/" + POD, "--timeout=120s", timeout=130)
+    (directory / "Pod Ready").write_text(str(time.monotonic_ns()))
     active, digest = target(op, journal["RunID"], True)
     require(digest == approval["SpecDigest"], "unexpected running workload")
     (directory / "container").write_text(active["status"]["containerStatuses"][0]["containerID"])

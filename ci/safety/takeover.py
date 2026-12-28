@@ -10,6 +10,7 @@ import uuid
 
 from controller_ha import LABEL, writer
 import fenced
+import latency
 from fixture import LAB, OTHER, require, wait
 import partition
 from provider import call, publish
@@ -122,7 +123,7 @@ def exercise(t, export, control, original, probe):
     call("fence", fence)
     start, exited, detached = json.loads((directory / "cut.json").read_text())
     require(start <= exited <= detached, "invalid power cut chronology")
-    timing = {}
+    timing = {"power cut": 0}
 
     def mark(label, origin=start, stamp=None):
         timing[label] = ((stamp or time.monotonic_ns()) - origin) / 1e6
@@ -149,7 +150,7 @@ def exercise(t, export, control, original, probe):
         current = result["Transfer"]
         require((current["Phase"], result["Intent"]) == (phase, intent),
                 f"unexpected policy result {current['Phase']} {current['Reason']}")
-        mark(phase + " " + intent)
+        mark(intent or phase)
         return current
 
     before = version
@@ -158,10 +159,11 @@ def exercise(t, export, control, original, probe):
     # Deliberately discard the response. A fresh process must discover the
     # reservation on disk and recover the original receipts from both kernels.
     call("reset-standard", {"Version": version})
+    mark("reset batch returned")
     saved = call("checkpoint", {})
     require(saved["ResetsReserved"] and saved["Transfer"]["Deadline"] == expires, "lost reservation")
     previous = saved["Version"]
-    version = driver.resume(saved) if driver else call("elect", {"Version": previous})["Version"]
+    version = driver.resume(saved, mark) if driver else call("elect", {"Version": previous})["Version"]
     changed = not driver or driver.restart_manager
     require(version["Term"] == previous["Term"] + int(changed), "unexpected leadership term")
     # With a steady leader there is no previous term. Reject a future one.
@@ -195,6 +197,8 @@ def exercise(t, export, control, original, probe):
         print(f"E51 term {version['Term']} observing the original run after leadership change")
     attaching = int((directory / "attaching").read_text())
     mark("attaching", start, attaching)
+    for label in ("attached", "gate requested", "Pod Ready"):
+        mark(label, start, int((directory / label).read_text()))
     export.refresh("server-b")
     wait(lambda: partition.only_backend(export, export.binding, "server-b"))
     pod, live = target(op, run_id, True)
@@ -219,6 +223,8 @@ def exercise(t, export, control, original, probe):
         driver.finish(run_id)
         mark("Ready")
     require(t.identity(export.uid) == original, "client or storage changed")
+    if driver:
+        return latency.summary(experiment, timing, driver.decisions)
     return (f"{experiment} first verified I/O {timing['first verified I/O']:.1f} ms after power loss, "
             f"{timing['first verified I/O'] - timing['fenced']:.1f} ms after fencing, "
             f"grace confirmed at {timing['grace confirmed']:.1f} ms after power loss")
