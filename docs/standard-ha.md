@@ -1,9 +1,9 @@
 # Standard HA for NFSv3
 
-**Experimental lab only.** The [Go implementation](../internal/fencing/standard.go)
-evaluates one transfer of a locking export after an abrupt node failure.
-The shipped controller does not run it. There is no Helm or CRD switch for
-automatic takeover.
+**Experimental and disabled by default.** The NFSExport controller can
+coordinate a single Standard HA transfer with a trusted infrastructure
+provider. No provider ships with Tundra. The QEMU adapter runs only in the
+disposable test lab.
 
 Standard HA aims to restore one serving writer on the original data and
 state volumes. It relies on normal NFSv3 grace and client reclaim. An
@@ -25,6 +25,88 @@ transfer reports **service availability only**. Preserve the grace summary
 for diagnostics and treat lock continuity as unverified. An idle client may
 have no locks to reclaim, and a missed reclaim can also yield zero grants.
 No fixed grant count distinguishes these cases.
+
+## Controller integration
+
+Use a dedicated release namespace where only trusted infrastructure
+administrators, the controller and the provider can write ConfigMaps or
+run workloads. Restrict NFSExport status writes to the controller. Update
+the CRD and controller before creating Standard exports. Older versions may
+prune the field or create an ordinary Deployment. Never roll back to such a
+version while these exports exist.
+
+1. Install the external provider and its independent storage and launch
+   controls. Protect both volumes from alternate writers, including on
+   export deletion. The provider must enforce mount admission separately.
+2. Set Helm `controller.standardHA=true` to use the release namespace for
+   provider journals. The manager requires leader election. The chart
+   adds no RBAC and installs no storage, client or fencing adapter.
+3. Create a **new** locking export with the following spec. Omission of
+   `haMode` selects `Disabled`. The API rejects switching modes in place.
+
+```yaml
+apiVersion: storage.polr.io/v1alpha1
+kind: NFSExport
+metadata:
+  name: shared-files
+spec:
+  haMode: Standard
+  source:
+    persistentVolumeClaim:
+      claimName: data
+  exportPath: /data
+  locking:
+    enabled: true
+    state:
+      existingClaim: lock-state
+```
+
+With the switch off, this export reports `HADisabled`. With the switch on,
+the controller prepares the PVC identities, signing key, Service and export
+configuration. It never creates a Deployment for a Standard export. The
+provider owns the initial writer, the successor and their termination.
+Without enrollment, expect `Ready=False` with reason `HAProviderPending`.
+Disabling the switch or losing readiness cannot fence a running writer.
+
+### Provider journal
+
+The provider creates a ConfigMap named `tundra-ha-<export UID>` in the
+**release namespace**. It is a trusted coordination channel. Do not place
+credentials or key material there. Use resource-version preconditions for
+every change. The controller pins the Service and journal UIDs. Deletion
+or replacement stops progress. Keep the journal for investigation.
+
+The [controller](../internal/controller/ha.go) polls every three seconds.
+Each data key contains one JSON object using the Go field names.
+
+| Key | Writer and contents |
+| --- | --- |
+| `serving.json` | Provider assertion with `ExportUID`, `Generation`, `ServiceUID`, `PodUID`, `RunID`, `ContainerID` and `ObservedAt`. Refresh while the enrolled process holds exclusive ownership. |
+| `checkpoint.json` | Provider initializes a [Checkpoint](../internal/recovery/coordinator.go) with `Begin` for the committed fence request. The controller pins the operation, plan, spec and deadline before advancing. The trusted adapter owns `Elect` and `ReserveResets`. |
+| `observation.json` | Provider supplies the checkpoint's exact `Version`, `ObservedAt`, [StandardView](../internal/fencing/standard.go), [Status](../internal/fencing/provider.go) and optional `FencePending`. The JSON fields for the two observations are `View` and `Status`. |
+
+Use synchronized clocks and RFC 3339 timestamps. Observations must be
+less than 30 seconds old. A conditional patch commits the next checkpoint
+and consumes the observation together. A stale report cannot refresh the
+deadline. The controller checks for remaining Service backends before
+requesting resets or approving startup. The provider must independently
+revalidate each effect under its own authority lock. Kubernetes leader
+election and a ConfigMap update alone cannot provide this exclusion.
+
+For initial service, publish only the serving assertion. Close admission
+before introducing the checkpoint. During transfer, follow the decisions
+below. The provider must reserve the reset batch before touching clients,
+enforce the single-use startup grant and bind the run ID to the actual
+container. Never dispatch from NFSExport status. The [envtest fixture](../internal/controller/ha_test.go)
+exercises both sides of the exchange with simulated infrastructure.
+
+Inspect `status.ha` for the last accepted phase, term and revision, then
+check `Ready` for current health. Even after `Available`, publication
+requires a fresh serving assertion for the same run and one serving
+EndpointSlice backend matching its Never-restart Pod and container.
+Changes to export generation invalidate the pinned attempt. This version
+supports one attempt per export and requires operator review after a
+second failure. The provider must retain exclusion through cleanup.
 
 ## Transfer decisions
 

@@ -95,5 +95,5 @@ A replacement server can notify every recorded client and still grant a
 conflicting lock after grace. Treat an unverified reclaim as a risk to
 mutual exclusion. Neither persistent state nor the optional conntrack
 agent provides automatic fencing. The [Standard HA policy](standard-ha.md)
-describes when a fenced transfer could restore service and when an operator
-must intervene. Automatic takeover is not enabled in the controller.
+describes the opt-in controller integration and when an operator must
+intervene. Automatic takeover requires an external provider.

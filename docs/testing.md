@@ -749,3 +749,15 @@ several seconds later. A roughly 45-second interval from power loss to
 this measurement. E51 separately checks VM exit and both disk locks before
 applying the out-of-service taint. Detection time alone gives no guarantee
 about fencing, Pod deletion, client I/O or lock recovery.
+
+### Standard HA controller guards
+
+[E52](../ci/test-standard-ha.sh) deploys the packaged manager to the
+disposable k3s cluster. Verify that a disabled manager and an enabled
+manager without a provider both withhold the writer. Ignore a tenant
+journal. Commit an expired synthetic attempt as ManualRequired. Restart
+the manager and reject a changed export without replacing the journal.
+
+E52 tests the controller boundary. It never supplies a live fencing proof.
+E51 exercises a separate QEMU provider and real client kernels. Neither
+test establishes that a particular production provider enforces fencing.
