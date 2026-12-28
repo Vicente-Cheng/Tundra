@@ -1,5 +1,5 @@
 // Package main implements a single-transfer fencing provider for the disposable
-// E48 and E51 labs. Every invocation reloads the provider record and a separate journal
+// E48, E51 and E53 labs. Every invocation reloads the provider record and a separate journal
 // under the lab directory lock. It is not built into the controller.
 package main
 
@@ -19,7 +19,7 @@ type journal struct {
 	Recovery               *fencing.RecoveryRequest
 	Transfer               *fencing.StandardTransfer `json:"-"`
 	PlanDigest, SpecDigest string
-	RunID                  string
+	RunID, JournalUID      string
 }
 
 type record struct {
@@ -34,10 +34,11 @@ type record struct {
 }
 
 type provider struct {
-	dir      string
-	state    record
-	approved journal
-	hardware func(context.Context, string, fencing.Operation) error
+	dir            string
+	journalVersion string
+	state          record
+	approved       journal
+	hardware       func(context.Context, string, fencing.Operation) error
 }
 
 var _ fencing.Provider = (*provider)(nil)
@@ -60,7 +61,7 @@ func (p *provider) enroll(ctx context.Context, op fencing.Operation) error {
 		}
 		p.state.Coordinator = &c
 	}
-	return p.save()
+	return p.commitProviderStep(ctx)
 }
 
 // Never retry an uncertain infrastructure effect, even after process loss.

@@ -151,7 +151,7 @@ func (p standardProvider) coordinate(ctx context.Context, action string, cmd com
 		if err := c.Elect(cmd.Version); err != nil {
 			return err
 		}
-		return p.save()
+		return p.commitProviderStep(ctx)
 	}
 	op := c.Transfer.Operation
 	s, err := p.Observe(ctx, op)
@@ -163,7 +163,7 @@ func (p standardProvider) coordinate(ctx context.Context, action string, cmd com
 		if err := c.ReserveResets(cmd.Version, s, time.Now()); err != nil {
 			return err
 		}
-		if err := p.save(); err != nil {
+		if err := p.commitProviderStep(ctx); err != nil {
 			return err
 		}
 		return p.hardware(ctx, "reset", op)

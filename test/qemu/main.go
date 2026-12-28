@@ -74,7 +74,7 @@ func hardware(ctx context.Context, dir *os.File, action string, op fencing.Opera
 		return err
 	}
 	script := "ci/safety/qemu.py"
-	if os.Getenv("SCENARIO") == "standard" {
+	if os.Getenv("SCENARIO") == "standard" || os.Getenv("SCENARIO") == "controller" {
 		script = "ci/safety/standard.py"
 	}
 	cmd := exec.CommandContext(ctx, "python3", "-Bu", script, action)
@@ -141,7 +141,7 @@ func run() error {
 		return err
 	}
 	lab := "e48"
-	if os.Getenv("SCENARIO") == "standard" {
+	if os.Getenv("SCENARIO") == "standard" || os.Getenv("SCENARIO") == "controller" {
 		lab = "e51"
 	}
 	p := provider{dir: filepath.Join(root, lab)}
@@ -182,6 +182,13 @@ func (p *provider) execute(action string, input []byte, lab string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
+	if os.Getenv("SCENARIO") == "controller" {
+		if err := p.loadCluster(ctx, action); err != nil {
+			return err
+		}
+	} else if p.approved.JournalUID != "" {
+		return fencing.ErrDenied
+	}
 	return p.invoke(ctx, action, input)
 }
 
