@@ -9,6 +9,7 @@ import time
 
 from fixture import Export, LAB, OTHER, require, rpc_port, run, wait
 from agent import Agent
+from controller_ha import ControllerLab
 import fenced
 import faults
 import ordinary
@@ -137,7 +138,7 @@ def recover(policy, export, scenario, control=None):
     elif scenario == "ordinary":
         ordinary.exercise(transfer, export, control, original)
         return
-    elif scenario == "standard":
+    elif scenario in ("standard", "controller"):
         summary(takeover.exercise(transfer, export, control, original, probe))
     elif scenario == "provider":
         provider.exercise(transfer, export, control, probe)
@@ -164,7 +165,7 @@ def recover(policy, export, scenario, control=None):
                        check=True, env={**os.environ, "TUNDRA_RESET_STALE": str(scenario == "reset").lower()})
         node = "server-b"
     require(identity(export.uid) == original, "CSI clients, mounts or export identity changed")
-    if scenario not in ("heal", "standard"):
+    if scenario not in ("heal", "standard", "controller"):
         export.refresh(node)
     probe("busy")
     handoffs(policy, [export], "fcntl", held=2)
@@ -177,11 +178,12 @@ def recover(policy, export, scenario, control=None):
 
 def main(scenario):
     require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "disposable lab required")
-    isolated = ("standard", "ordinary", "provider", *fenced.PORTS, *faults.SCENARIOS, *partition.SCENARIOS)
+    isolated = ("controller", "standard", "ordinary", "provider", *fenced.PORTS, *faults.SCENARIOS, *partition.SCENARIOS)
     require(scenario in ("multi", "planned", "restart", "loss", "reset", *isolated), "unknown scenario")
     policy = Agent(scenario == "multi")
+    driver = ControllerLab() if scenario == "controller" else None
     try:
-        primary = Export(LAB)
+        primary = Export(LAB, driver=driver)
         if scenario == "multi":
             multiple(policy, primary)
         elif scenario in isolated:
@@ -206,6 +208,8 @@ def main(scenario):
         primary.delete()
         policy.expect([], None)
     finally:
+        if driver:
+            driver.stop()
         policy.disable()
     subprocess.run([sys.executable, "ci/failover/disks.py", "detach", primary.node], check=True)
 

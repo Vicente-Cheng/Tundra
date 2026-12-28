@@ -60,21 +60,26 @@ def preserve_source(binding, node):
 
 
 class Export:
-    def __init__(self, namespace, node="server-a"):
+    def __init__(self, namespace, node="server-a", driver=None):
+        self.driver = driver
         self.ns = namespace
         self.k = ["kubectl", "-n", namespace]
         if namespace == OTHER:
             self.local_storage(node)
         self.create({"apiVersion": "storage.polr.io/v1alpha1", "kind": "NFSExport",
                      "metadata": {"name": "shared-files"},
-                     "spec": {"source": {"persistentVolumeClaim": {"claimName": "data"}},
+                     "spec": {**({"haMode": "Standard"} if driver else {}),
+                              "source": {"persistentVolumeClaim": {"claimName": "data"}},
                               "exportPath": "/data", "readOnly": False,
                               "locking": {"enabled": True, "state": {"existingClaim": "state"}}}})
+        if driver:
+            driver.start(self)
         self.ready()
         export = self.get("nfsexport/shared-files")
         self.uid = export["metadata"]["uid"]
         self.address = export["status"]["endpoint"]["server"]
-        self.server = "deploy/nfs-" + self.uid
+        if not driver:
+            self.server = "deploy/nfs-" + self.uid
         self.refresh(node)
         manifest = run("python3", "examples/nfs-csi/render.py", self.ns, "shared-files", "shared")
         run(*self.k, "create", "-f", "-", data=manifest)
@@ -145,5 +150,8 @@ class Export:
 
     def delete(self):
         run(*self.k, "delete", "pod/holder", "pod/peer", "--timeout=90s", timeout=100)
+        if self.driver:
+            self.driver.stop()
+            run(*self.k, "delete", self.server, "--timeout=90s", timeout=100)
         run(*self.k, "delete", "nfsexport/shared-files", "--cascade=foreground", "--timeout=120s", timeout=130)
         run("kubectl", "delete", "pv/tundra-" + self.uid, "--wait=false")
