@@ -58,7 +58,13 @@ type ExportLocking struct {
 
 // +kubebuilder:validation:XValidation:rule="!has(self.locking) || !has(self.locking.state) || !has(self.locking.state.existingClaim) || self.locking.state.existingClaim != self.source.persistentVolumeClaim.claimName",message="locking state must use a different PVC from the export source"
 // +kubebuilder:validation:XValidation:rule="!has(self.locking) || !self.locking.enabled || !has(self.service) || self.service.type == 'ClusterIP'",message="locking requires a ClusterIP service"
+// +kubebuilder:validation:XValidation:rule="!has(self.haMode) || self.haMode != 'Standard' || (has(self.locking) && self.locking.enabled)",message="Standard HA requires locking"
+// +kubebuilder:validation:XValidation:rule="(has(self.haMode) && self.haMode == 'Standard') == (has(oldSelf.haMode) && oldSelf.haMode == 'Standard')",message="Standard HA must be selected at creation"
 type NFSExportSpec struct {
+	// HAMode selects provider-controlled startup for a new locking export.
+	// +kubebuilder:validation:Enum=Disabled;Standard
+	// +kubebuilder:default=Disabled
+	HAMode string `json:"haMode,omitempty"`
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="source is immutable"
 	Source ExportSource `json:"source"`
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="exportPath is immutable"
@@ -80,8 +86,22 @@ type Endpoint struct {
 	Share        string   `json:"share"`
 	MountOptions []string `json:"mountOptions"`
 }
+
+// HAStatus summarizes the provider journal. It never grants access to storage.
+type HAStatus struct {
+	ServiceUID    string `json:"serviceUID,omitempty"`
+	JournalUID    string `json:"journalUID,omitempty"`
+	OperationID   string `json:"operationID,omitempty"`
+	BindingDigest string `json:"bindingDigest,omitempty"`
+	Phase         string `json:"phase,omitempty"`
+	// Term and revision are decimal strings to preserve uint64 values.
+	Term     string `json:"term,omitempty"`
+	Revision string `json:"revision,omitempty"`
+}
+
 type NFSExportStatus struct {
-	SourcePVCUID string `json:"sourcePVCUID,omitempty"`
+	HA           *HAStatus `json:"ha,omitempty"`
+	SourcePVCUID string    `json:"sourcePVCUID,omitempty"`
 	// StatePVCName and StatePVCUID pin the recovery claim across locking changes.
 	StatePVCName string `json:"statePVCName,omitempty"`
 	// StatePVCUID identifies the original claim even if its name is reused.
