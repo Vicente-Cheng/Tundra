@@ -12,6 +12,7 @@ import time
 import yaml
 
 import backend
+import trials
 
 sys.path[:0] = ["ci/safety", "lab28/ci/failover"]
 import disks
@@ -191,14 +192,17 @@ def replace(share, result):
         logs = share.logs()
         return t.GRACE in logs and logs
 
+    result["stage"] = "grace observation"
     logs = wait(grace, timeout=150)
     result["grace_ms"] = (time.monotonic_ns() - start) / 1e6
     result["grace"] = [row.split(t.GRACE, 1)[1].strip() for row in logs.splitlines() if t.GRACE in row]
     print("Grace report", result["grace"])
+    result["stage"] = "I/O verification"
     result.update(backend.recovery(share.checkpoint(1), start, offline, launch))
     print("Recovery", result)
     result["stage"] = "grace verification"
     require(t.check_grace(logs), "missing final grace")
+    result["grace_verified"] = True
     result["stage"] = "lock verification"
     if CASE == "power":
         share.probe("busy")
@@ -258,16 +262,17 @@ def main(result):
         replace(target, result)
         if target is not primary:
             target.finish()
+            result["verified_exports"] += 1
     result["stage"] = "lock verification"
     primary.finish()
+    result["verified_exports"] += 1
     result["stage"] = "complete"
 
 
 if __name__ == "__main__":
-    record = dict(backend=MODE, scenario=CASE, image=IMAGE, revision=os.environ["GITHUB_SHA"],
-                  attempt=os.environ["GITHUB_RUN_ATTEMPT"], stage="setup")
+    record = trials.record()
     try:
         main(record)
     finally:
-        print("E58", record)
-        Path("bin/result.json").write_text(json.dumps(record, allow_nan=False) + "\n")
+        print("State backend trial", record)
+        trials.save(record)

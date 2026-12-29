@@ -1,10 +1,14 @@
 import base64
+import json
 import os
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
 import backend
-from summary import validate
+from summary import GRACE, artifact, distribution, report, validate
+from trials import identity, plan
 
 IMAGE = "ghcr.io/polrstorage/arcticwolf@sha256:" + "a" * 64
 
@@ -54,16 +58,77 @@ class BackendTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 backend.recovery(dict(samples=2, verified_ns=stamps), 3, 5, 8)
 
-    @patch.dict(os.environ, GITHUB_SHA="revision", GITHUB_RUN_ATTEMPT="1", TUNDRA_EXPORTER_IMAGE=IMAGE)
+
+@patch.dict(os.environ, GITHUB_SHA="revision", GITHUB_RUN_ID="42", GITHUB_RUN_ATTEMPT="1",
+            TUNDRA_EXPORTER_IMAGE=IMAGE)
+class StabilityTests(unittest.TestCase):
+    @staticmethod
+    def sample(cell):
+        clean = cell["scenario"] not in ("kill", "power")
+        return dict(**identity(), **cell, predecessor="given back" if clean else "held", stage="complete",
+                    ready_ms=10, first_ms=1000, gap_ms=9, grace_ms=25, rejoined=True, grace=[GRACE],
+                    grace_verified=True, verified_exports=2 if cell["scenario"] == "multi" else 1,
+                    drops=1, peak_ms=12, frozen=int(cell["backend"] == "secret"))
+
+    def test_plan(self):
+        for n in (1, 5, 10, 20):
+            cells = list(plan(str(n)))
+            self.assertEqual(len(cells), 6 + n * 6)
+            self.assertEqual(len(set(map(artifact, cells))), len(cells))
+            for case in backend.CASES:
+                for mode in backend.BACKENDS:
+                    trials = [c["trial"] for c in cells if c["scenario"] == case and c["backend"] == mode]
+                    count = n if case in ("kill", "multi", "planned") else 1
+                    self.assertEqual(trials, list(range(1, count + 1)))
+        with self.assertRaises(ValueError):
+            list(plan("0"))
+
     def test_no_credit_for_partial_or_unmatched_results(self):
-        row = dict(backend="secret", scenario="power", image=IMAGE, revision="revision", attempt="1",
-                   predecessor="held", stage="complete", ready_ms=10, first_ms=11, gap_ms=9,
-                   grace_ms=25, rejoined=True)
-        validate(row, "power", "secret")
-        for key, bad in dict(attempt="2", revision="old", image="other", stage="replacement", first_ms=0,
-                             gap_ms=float("nan"), predecessor="given back", rejoined=False).items():
-            with self.assertRaises(ValueError):
-                validate({**row, key: bad}, "power", "secret")
+        cell = dict(scenario="power", backend="secret", trial=1)
+        row = self.sample(cell)
+        validate(row, cell)
+        for key, bad in dict(run="43", trial=2, attempt="2", revision="old", image="other", stage="replacement",
+                             scenario="kill", backend="pvc", first_ms=0, ready_ms=True, gap_ms=float("nan"),
+                             predecessor="given back", rejoined=False, grace_verified=False, verified_exports=0,
+                             grace=[GRACE.replace("0 refused", "1 refused")]).items():
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                validate({**row, key: bad}, cell)
+        cell["scenario"] = "multi"
+        with self.assertRaises(ValueError):
+            validate({**self.sample(cell), "verified_exports": 1}, cell)
+
+    def test_nearest_rank(self):
+        self.assertEqual(distribution([]), "-")
+        self.assertEqual(distribution([5000, 2000, 1000, 4000, 3000]), "3.00 / 5.00 / 5.00")
+        self.assertEqual(distribution(list(range(20000, 0, -1000))), "10.00 / 19.00 / 20.00")
+
+    def test_summary_requires_matching_pairs(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            for cell in plan("5"):
+                folder = root / artifact(cell)
+                folder.mkdir()
+                row = self.sample(cell)
+                if cell["scenario"] == "kill" and cell["trial"] == 3:
+                    row["first_ms"] = 90000
+                (folder / "result.json").write_text(json.dumps(row))
+            output, ok = report(root, "5")
+            self.assertTrue(ok)
+            self.assertIn("Verified 36/36", output)
+            self.assertIn("1.00 / 90.00 / 90.00", output)
+            self.assertFalse(report(root, "1")[1])
+            missing = root / "state-1-3-kill-secret/result.json"
+            missing.unlink()
+            output, ok = report(root, "5")
+            self.assertFalse(ok)
+            self.assertIn("| kill | pvc | 5/5 | 4 |", output)
+            self.assertIn("| kill | secret | 4/5 | 4 |", output)
+            self.assertNotIn("1.00 / 90.00 / 90.00", output)
+            self.assertIn("secret | missing", output)
+            missing.write_text(json.dumps(dict(**identity(), trial=3, scenario="kill", backend="secret", stage="setup")))
+            output, ok = report(root, "5")
+            self.assertFalse(ok)
+            self.assertIn("failed at setup", output)
 
 
 if __name__ == "__main__":
