@@ -2,6 +2,12 @@ name: Callback safety
 
 on:
   workflow_dispatch:
+    inputs:
+      trials:
+        description: Run all safety checks or only the indicated number of fast detection trials
+        type: choice
+        options: [all, '5', '10', '20']
+        default: all
   pull_request:
     paths:
       - .github/workflows/callback-safety.yml
@@ -39,11 +45,23 @@ jobs:
     timeout-minutes: 5
     outputs:
       exporter: ${{ steps.resolve.outputs.exporter }}
+      trials: ${{ steps.matrix.outputs.trials }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - run: python3 -B -m unittest discover -s ci/safety
+      - name: Select independent E55 trials
+        id: matrix
+        env:
+          COUNT: ${{ inputs.trials || 'all' }}
+        run: |
+          case "$COUNT" in
+            all) COUNT=5 ;;
+            5|10|20) ;;
+            *) exit 1 ;;
+          esac
+          echo "trials=[$(seq -s, 1 "$COUNT")]" >> "$GITHUB_OUTPUT"
       - name: Resolve one digest for every lab
         id: resolve
         run: |
@@ -51,6 +69,7 @@ jobs:
           echo "exporter=$image" >> "$GITHUB_OUTPUT"
           echo "ArcticWolf $image" >> "$GITHUB_STEP_SUMMARY"
   reuse:
+    if: github.event_name == 'pull_request' || inputs.trials == 'all'
     name: E43 / address and port reuse
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -65,6 +84,7 @@ jobs:
           ci/safety/reuse.sh
 
   safety:
+    if: github.event_name == 'pull_request' || inputs.trials == 'all'
     needs: image
     strategy:
       fail-fast: false
@@ -104,9 +124,6 @@ jobs:
           - scenario: controller
             manager: steady
             name: E54 / Standard HA with steady manager
-          - scenario: controller
-            manager: fast
-            name: E55 / fast detection under API partition and power loss
           - scenario: ordinary
             name: E49 / negative control for ordinary startup with missing reclaims
     name: Agent / ${{ matrix.name }}
@@ -117,10 +134,13 @@ jobs:
       TUNDRA_EXPORTER_IMAGE: ${{ needs.image.outputs.exporter }}
       SCENARIO: ${{ matrix.scenario }}
       TUNDRA_MANAGER_MODE: ${{ matrix.manager }}
-    steps:
+    steps: &lab
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Start the trial record
+        if: env.TUNDRA_TRIAL != ''
+        run: python3 -B ci/safety/stability.py setup
       # Use the transfer helpers from the separate #28 branch, never a floating ref.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -169,6 +189,14 @@ jobs:
           '
       - name: Check callback routing, exclusion and cleanup
         run: python3 -Bu ci/safety/lab.py "$SCENARIO"
+      - name: Preserve the last phase even on failure
+        if: always() && env.TUNDRA_TRIAL != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fast-${{ github.run_attempt }}-${{ env.TUNDRA_TRIAL }}
+          path: bin/fast-trial.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Collect cluster evidence
         if: failure()
         run: |
@@ -195,3 +223,45 @@ jobs:
           for table in $(sudo nft list tables | awk '/^table ip tundra_cb_[a-f0-9]+$/ {print $3}'); do
             sudo nft -n list table ip "$table" || true
           done
+
+  fast:
+    needs: image
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        scenario: [controller]
+        manager: [fast]
+        trial: ${{ fromJSON(needs.image.outputs.trials) }}
+    name: Agent / E55 / fast detection under API partition and power loss / trial ${{ matrix.trial }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      KUBECONFIG: ${{ github.workspace }}/bin/kubeconfig
+      TUNDRA_EXPORTER_IMAGE: ${{ needs.image.outputs.exporter }}
+      SCENARIO: ${{ matrix.scenario }}
+      TUNDRA_MANAGER_MODE: ${{ matrix.manager }}
+      TUNDRA_TRIAL: ${{ matrix.trial }}
+    steps: *lab
+
+  stability:
+    name: E56 / Fast detection stability
+    needs: [image, fast]
+    if: "!cancelled() && needs.image.result == 'success'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: fast-${{ github.run_attempt }}-*
+          path: results
+      - name: Require complete trials and summarize observed recovery
+        if: "!cancelled()"
+        env:
+          TRIALS: ${{ needs.image.outputs.trials }}
+          TUNDRA_EXPORTER_IMAGE: ${{ needs.image.outputs.exporter }}
+          LAB_RESULT: ${{ needs.fast.result }}
+        run: python3 -B ci/safety/stability.py report
