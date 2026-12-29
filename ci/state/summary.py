@@ -5,6 +5,7 @@ import math
 import os
 from pathlib import Path
 
+import reconnect
 from backend import BACKENDS, CASES
 from trials import identity, plan
 
@@ -40,6 +41,11 @@ def validate(row, cell):
         metrics = METRICS
     if not all(type(row[k]) in (float, int) and math.isfinite(row[k]) and row[k] > 0 for k in metrics):
         raise ValueError("invalid measurement")
+    if case in reconnect.CASES:
+        trace = row["transport"]
+        if case == "multi" and not trace["control_gap_ms"] > 0:
+            raise ValueError("missing control heartbeat")
+        row["timing"] = reconnect.analyze(trace, row["first_ms"])
 
 
 def artifact(cell):
@@ -51,6 +57,31 @@ def distribution(values):
         return "-"
     ordered = sorted(values)
     return " / ".join(f"{ordered[math.ceil(len(ordered) * p / 100) - 1] / 1000:.2f}" for p in (50, 95, 100))
+
+
+def transport(rows):
+    yield "### E60 · Holder reconnects"
+    yield ""
+    yield "Seconds from deletion. Late SYNs target the old Pod after observing the ready successor EndpointSlice."
+    yield "WRITE columns are cumulative checkpoint deltas. Control gap covers the untouched Service."
+    yield ""
+    yield ("| Trial | Case | State | Endpoint | Old SYN_SENT | Late SYNs | Last late | New SYN | "
+           "Established | I/O | Peak fsync | WRITE extra / timeouts | Queue / RTT | Control gap |")
+    yield "| --- | --- | --- |" + " ---: |" * 11
+
+    def seconds(ms):
+        return "-" if ms is None else f"{ms / 1000:.2f}"
+
+    for (case, trial, mode), row in rows.items():
+        if case not in reconnect.CASES:
+            continue
+        trace, timing = row["transport"], row["timing"]
+        write = trace["write"]
+        yield (f"| {trial} | {case} | {mode} | {seconds(timing['endpoint_ms'])} | "
+               f"{seconds(timing['old_pending_ms'])} | {timing['late_syn']} | {seconds(timing['last_old_ms'])} | "
+               f"{seconds(timing['new_syn_ms'])} | {seconds(timing['connected_ms'])} | {seconds(row['first_ms'])} | "
+               f"{seconds(trace['fsync_ms'])} | {write['extra']} / {write['timeouts']} | "
+               f"{seconds(write['queue_ms'])} / {seconds(write['rtt_ms'])} | {seconds(trace.get('control_gap_ms'))} |")
 
 
 def report(root, trials):
@@ -69,12 +100,12 @@ def report(root, trials):
         try:
             row = json.loads((root / name / "result.json").read_text())
             validate(row, cell)
-        except (OSError, ValueError, TypeError, KeyError, OverflowError) as err:
+        except (OSError, ValueError, TypeError, KeyError, OverflowError, IndexError, AttributeError) as err:
             print(name, err)
             reason = "missing" if isinstance(err, FileNotFoundError) else "invalid"
             if isinstance(err, Incomplete) and str(err) in (
                     "setup", "initial locks", "partition", "replacement", "grace observation",
-                    "I/O verification", "grace verification", "source return", "lock verification"):
+                    "I/O verification", "grace verification", "transport verification", "source return", "lock verification"):
                 reason = "failed at " + str(err)
             details.append(f"{prefix} {reason} | - | - | - | - | - |")
             continue
@@ -97,6 +128,7 @@ def report(root, trials):
             rows = [valid[case, i, mode] for i in paired] if case != "partition" else []
             stats = [distribution([r[k] for r in rows]) for k in METRICS]
             lines.append(f"| {case} | {mode} | {count}/{len(planned)} | {len(paired)} | " + " | ".join(stats) + " |")
+    lines.extend(["", *transport(valid)])
     return "\n".join(lines + ["", "### Individual trials", ""] + details), len(valid) == len(cells) and not extra
 
 
