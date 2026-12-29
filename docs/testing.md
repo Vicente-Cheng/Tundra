@@ -691,6 +691,54 @@ not an exact grace duration. Compare repeated runs before drawing latency
 conclusions. Run `python3 -B -m unittest discover -s ci/compare` locally
 to check the evidence parser.
 
+### ArcticWolf state backend comparison
+
+E58 in [ArcticWolf state backends](../.github/workflows/state-backends.yml)
+compares a mounted state PVC with ArcticWolf's Kubernetes `state_secret`.
+This experiment runs standalone Pods. It does not change the controller,
+Helm chart or the supported NFSExport API. Each cell starts a fresh
+three-kernel k3s lab with client C, writer A and peer B. B also hosts the
+successor in cross-node trials. The workflow resolves ArcticWolf head once
+and pins the same digest for all 12 jobs.
+
+Both modes move the same two QEMU disks to keep the storage fixture
+constant. Only the PVC writer mounts the state disk. The Secret writer
+uses a dedicated service account with get/update on one existing Secret
+in its own namespace. The file handle key is separate and stable. Each
+export has at most one running writer. Starting a Secret-backed server
+claims ownership, so there is no running standby.
+
+| Case | Intervention and checks |
+| --- | --- |
+| delete | Delete the Pod normally and start a fresh Pod on A. Check for a clean Secret handoff. |
+| kill | SIGKILL the exact container on A, confirm exit 137 and replace it on A. |
+| planned | Stop A, detach both disks and attach them on B before starting the successor. |
+| power | Cut power to the pinned guest. Verify process exit and release of both disk locks before out-of-service handling. Reset only the two pinned NFS and NLM transports on each client. Attach on B, then reboot A without either disk and verify continued exclusion. |
+| partition | Block A's API path for at least 19 seconds. Check the local freeze metric over SSH, fresh fsync and peer read, then thaw and the same owner. Never start B. |
+| multi | Hold locks through two distinct Services on the same client nodes. Replace only the second exporter on A and verify both exports. The second export uses separate local-path storage. |
+
+For Secret replacements require the same Secret UID, the original holder
+marked `given back` on a clean stop or still `held` after a crash, and a
+new token after startup. For every replacement require notifications to
+both distinct clients, two granted reclaims and zero refusals. Keep both
+original CSI mounts and descriptors open. Verify peer exclusion for flock
+and fcntl before release, then acquisition of both after release. A healthy
+Pod or a successful file operation alone cannot pass a case.
+
+The [summary](../ci/state/summary.py) uses one sample per cell. Time starts
+at the delete or kill request, or at the VM power cut. The first verified
+I/O is the first write, fsync and read-back sample after the old writer
+was confirmed offline. Gap spans the two samples around that interruption.
+Pod readiness and final grace observation are separate runner timestamps.
+Measurements include scheduling, image pulls, a five-second routing init
+container and any node detection or disk transfer. They do not isolate
+the server's internal wait. The partition trial has no replacement.
+
+Inspect each job log and its 14-day result artifact. Missing, failed and
+mixed-attempt trials cannot pass the summary. Re-run all jobs for a new
+comparison. Results apply only to this topology. A Secret claim neither
+isolates storage nor prevents a disconnected writer from serving file I/O.
+
 ### Standard HA takeover
 
 [Callback safety](../.github/workflows/callback-safety.yml) runs E51 on
