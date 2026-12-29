@@ -824,10 +824,13 @@ runners cannot establish the cost of a restart or a recovery guarantee.
 ### Fast failure detection
 
 E55 repeats the E54 steady-manager test with `spec.fastFailureDetection`
-enabled. A separate [probe](../ci/safety/heartbeat.py) on the active
-guest checks TCP 2049 and 4045 and renews the writer Lease every three
-seconds. The probe has no export disks and can patch only that named
-Lease. The exporter still has no service account token.
+enabled. Both guests import the manager image from this build. The
+[Go heartbeat agent](../internal/heartbeat/agent.go) runs in the writer
+Pod as a [native sidecar](../examples/standard-ha/heartbeat.yaml). E55
+checks for a running sidecar and a fresh renewal on each writer. Only the
+sidecar receives a projected token for the named Lease. The API partition
+covers the guest and the exact writer Pod IP so it also works when the
+network preserves the Pod source address.
 
 - Block A's API path while preserving NFS traffic. Require heartbeat
   expiry before Kubernetes marks the node unhealthy. Verify the same
