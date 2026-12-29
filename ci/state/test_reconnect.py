@@ -26,7 +26,9 @@ class ReconnectTests(unittest.TestCase):
                "[UNREPLIED] src=10.42.1.3 dst=192.168.241.1 sport=2049 dport=32001")
         rows = [row, row.replace("877", "37777"), row.replace(".0.9", ".0.8"), row.replace("2049", "4045")]
         trace = example()
-        self.assertEqual(mappings("\n".join(rows), trace["service"]), trace["flows"][1][1])
+        pending = {}
+        self.assertEqual(mappings("\n".join(rows), trace["service"], pending), trace["flows"][1][1])
+        self.assertEqual(pending, {"10.42.1.3": 117})
         line = "101.700000 IP 192.168.241.1.32001 > 10.42.1.3.2049: Flags [S], seq 1"
         lines = [line, line.replace("[S]", "[S.]"), line.replace("32001", "877"),
                  line.replace("241.1", "241.3"), line.replace("1.3.2049", "1.6.2049")]
