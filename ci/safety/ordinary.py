@@ -65,7 +65,7 @@ def check_locks(t, pod, grace, held):
     require(state["enabled"] is True and state["in_grace"] is grace and state["held"] == held
             and state["waiting"] == 0 and state["clients_left_out"] == 0,
             "unexpected or incomplete server lock state")
-    print(f"E49 {pod} in_grace={grace}, held={held}, waiting=0")
+    print(f"Lock state on {pod}: in_grace={grace}, held={held}, waiting=0")
 
 
 def ordinary_write(t, pod):
