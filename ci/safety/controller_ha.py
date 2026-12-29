@@ -45,7 +45,7 @@ def leader():
     return meta["uid"], owner
 
 
-def writer(uid, name, node, run_id):
+def writer(uid, name, node, run_id, lease_uid=None):
     # Bare Pods with no ReplicaSet and no automatic container restart.
     image = os.environ["TUNDRA_EXPORTER_IMAGE"]
     resource = "nfs-" + uid
@@ -67,6 +67,8 @@ def writer(uid, name, node, run_id):
             "volumes": [{"name": d, "persistentVolumeClaim": {"claimName": d}} for d in ("data", "state")]
             + [{"name": "config", "configMap": {"name": resource}},
                {"name": "key", "secret": {"secretName": resource, "defaultMode": 0o400}}]}
+    if lease_uid:
+        fast.add_sidecar(spec, uid, lease_uid)
     meta = {"name": name}
     if node == "server-b":
         spec.update(schedulingGates=[{"name": GATE}],
@@ -90,6 +92,7 @@ def validate_decision(previous, current, phase, intent):
 
 class ControllerLab:
     reporter = None
+    lease_uid = None
 
     def __init__(self):
         mode = os.environ["TUNDRA_MANAGER_MODE"]
@@ -125,7 +128,9 @@ class ControllerLab:
         self.uid = run(*SYSTEM, "create", "configmap", self.name, "-o", "jsonpath={.metadata.uid}")
         returning.check_owner(Path(os.environ["TUNDRA_LAB"]), "server-a")
         run_id = str(uuid.uuid4())
-        export.create(writer(export.uid, PRIMARY, "server-a", run_id))
+        if self.fast:
+            fast.prepare(self)
+        export.create(writer(export.uid, PRIMARY, "server-a", run_id, self.lease_uid))
         run(*export.k, "wait", "--for=condition=Ready", "pod/" + PRIMARY, "--timeout=180s", timeout=190)
         self.serve(PRIMARY, run_id)
 
@@ -133,8 +138,8 @@ class ControllerLab:
         export = self.export
         export.server = "pod/" + name
         pod = export.get(export.server)
-        if self.fast:
-            fast.start_probe(self, pod)
+        if self.fast and name == PRIMARY:
+            fast.assign(self, pod)
         uid = pod["metadata"]["uid"]
         container = pod["status"]["containerStatuses"][0]["containerID"]
 

@@ -1,0 +1,46 @@
+# Pod spec fragment for the trusted provider. Append the init container
+# after any routing delay and keep the writer's existing storage volumes.
+serviceAccountName: ${HEARTBEAT_ACCOUNT}
+automountServiceAccountToken: false
+restartPolicy: Never
+initContainers:
+  - name: heartbeat
+    image: ${TUNDRA_IMAGE}
+    restartPolicy: Always
+    args: ["--heartbeat"]
+    env:
+      - name: TUNDRA_LEASE_NAMESPACE
+        value: "${LEASE_NAMESPACE}"
+      - name: TUNDRA_EXPORT_UID
+        value: "${EXPORT_UID}"
+      - name: TUNDRA_LEASE_UID
+        value: "${LEASE_UID}"
+      - name: TUNDRA_POD_UID
+        valueFrom:
+          fieldRef:
+            fieldPath: metadata.uid
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 65532
+      readOnlyRootFilesystem: true
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop: ["ALL"]
+      seccompProfile:
+        type: RuntimeDefault
+    volumeMounts:
+      - name: heartbeat-api
+        mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+        readOnly: true
+volumes:
+  - name: heartbeat-api
+    projected:
+      sources:
+        - serviceAccountToken:
+            path: token
+            expirationSeconds: 3600
+        - configMap:
+            name: kube-root-ca.crt
+            items:
+              - key: ca.crt
+                path: ca.crt

@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+from string import Template
 import time
 
 import yaml
@@ -17,47 +18,60 @@ SYSTEM = ("kubectl", "-n", "tundra-system")
 EXPORT = "nfsexport/shared-files"
 
 
-def start_probe(driver, pod):
+def prepare(driver):
     name = driver.name
+    meta = {"name": name}
+    # The writer account lives in the writer namespace. Its only grant
+    # in the release namespace is patch on this particular export Lease.
+    run("kubectl", "-n", LAB, "create", "serviceaccount", name)
+    objects = [
+        {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "Role", "metadata": meta,
+         "rules": [{"apiGroups": ["coordination.k8s.io"], "resources": ["leases"],
+                    "resourceNames": [name], "verbs": ["patch"]}]},
+        {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding", "metadata": meta,
+         "subjects": [{"kind": "ServiceAccount", "name": name, "namespace": LAB}],
+         "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": name}}]
+    for obj in objects:
+        run(*SYSTEM, "create", "-f", "-", data=json.dumps(obj))
+    lease = {"apiVersion": "coordination.k8s.io/v1", "kind": "Lease", "metadata": meta,
+             "spec": {"leaseDurationSeconds": 7}}
+    created = json.loads(run(*SYSTEM, "create", "-f", "-", "-o", "json", data=json.dumps(lease)))
+    driver.lease_uid = created["metadata"]["uid"]
+    driver.initial_version = created["metadata"]["resourceVersion"]
+
+
+def add_sidecar(spec, uid, lease_uid):
+    template = Template(Path("examples/standard-ha/heartbeat.yaml").read_text())
+    fragment = yaml.safe_load(template.substitute(
+        HEARTBEAT_ACCOUNT="tundra-ha-" + uid, TUNDRA_IMAGE=os.environ["TUNDRA_SIDECAR_IMAGE"],
+        LEASE_NAMESPACE="tundra-system", EXPORT_UID=uid, LEASE_UID=lease_uid))
+    sidecar, = fragment.pop("initContainers")
+    # Use the same API address as the guest agent for the partition test.
+    sidecar["env"].extend([{"name": "KUBERNETES_SERVICE_HOST", "value": "192.168.241.1"},
+                           {"name": "KUBERNETES_SERVICE_PORT", "value": "6443"}])
+    sidecar["imagePullPolicy"] = "Never"
+    spec["initContainers"].append(sidecar)
+    spec["volumes"].extend(fragment.pop("volumes"))
+    spec.update(fragment)
+
+
+def assign(driver, pod):
     holder = pod["metadata"]["uid"]
     node = pod["spec"]["nodeName"]
-    meta = {"name": name}
     if node == "server-a":
-        objects = [
-            {"apiVersion": "v1", "kind": "ServiceAccount", "metadata": meta},
-            {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "Role", "metadata": meta,
-             "rules": [{"apiGroups": ["coordination.k8s.io"], "resources": ["leases"],
-                        "resourceNames": [name], "verbs": ["patch"]}]},
-            {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding", "metadata": meta,
-             "subjects": [{"kind": "ServiceAccount", "name": name, "namespace": "tundra-system"}],
-             "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": name}}]
-        for obj in objects:
-            run(*SYSTEM, "create", "-f", "-", data=json.dumps(obj))
-        lease = {"apiVersion": "coordination.k8s.io/v1", "kind": "Lease", "metadata": meta,
-                 "spec": {"holderIdentity": holder, "leaseDurationSeconds": 7}}
-        driver.lease_uid = run(*SYSTEM, "create", "-f", "-", "-o", "jsonpath={.metadata.uid}", data=json.dumps(lease))
         driver.source_uid = holder
+        guard = {"op": "test", "path": "/metadata/resourceVersion", "value": driver.initial_version}
     else:
         require(node == "server-b", "unexpected successor")
-        patch = [{"op": "test", "path": "/metadata/uid", "value": driver.lease_uid},
-                 {"op": "test", "path": "/spec/holderIdentity", "value": driver.source_uid},
-                 {"op": "replace", "path": "/spec", "value": {"holderIdentity": holder, "leaseDurationSeconds": 7}}]
-        run(*SYSTEM, "patch", "lease/" + name, "--type=json", "-p", json.dumps(patch))
-
-    # Use the guest's actual API route so the E47 partition also stops renewals.
-    # The exporter still has no token. Only this diskless probe can patch its Lease.
-    image = yaml.safe_load(Path("ci/nlm/client.yaml").read_text())["spec"]["containers"][0]["image"]
-    script = Path(__file__).with_name("heartbeat.py").read_text()
-    observer = {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name + "-" + node, "labels": {"tundra-lab": "heartbeat"}},
-                "spec": {"serviceAccountName": name, "nodeName": node, "hostNetwork": True,
-                         "restartPolicy": "Never", "containers": [{
-                             "name": "heartbeat", "image": image,
-                             "securityContext": {"runAsUser": 65534, "allowPrivilegeEscalation": False,
-                                                 "capabilities": {"drop": ["ALL"]}},
-                             "command": ["python3", "-uc", script, name, driver.lease_uid, holder, pod["status"]["podIP"]]
-                         }]}}
-    run(*SYSTEM, "create", "-f", "-", data=json.dumps(observer))
-    run(*SYSTEM, "wait", "--for=jsonpath={.spec.renewTime}", "lease/" + name, "--timeout=120s", timeout=130)
+        guard = {"op": "test", "path": "/spec/holderIdentity", "value": driver.source_uid}
+    patch = [{"op": "test", "path": "/metadata/uid", "value": driver.lease_uid}, guard,
+             {"op": "replace", "path": "/spec", "value": {"holderIdentity": holder, "leaseDurationSeconds": 7}}]
+    run(*SYSTEM, "patch", "lease/" + driver.name, "--type=json", "-p", json.dumps(patch))
+    run(*SYSTEM, "wait", "--for=jsonpath={.spec.renewTime}", "lease/" + driver.name, "--timeout=30s", timeout=40)
+    status, = [c for c in pod["status"]["initContainerStatuses"] if c["name"] == "heartbeat"]
+    require(status["ready"] and "running" in status["state"] and not status["restartCount"],
+            "heartbeat sidecar unavailable or restarted")
+    print(f"E55 native heartbeat renewed the pinned Lease on {node} for Pod {holder}", flush=True)
 
 
 def expired(driver):
@@ -76,7 +90,7 @@ def partition_check(t, driver, probe, work):
     export = driver.export
     original = fenced.inspect_source(t, export)
     old, pins, pair, plans, uid = original
-    with partition.disconnect():
+    with partition.disconnect(export.binding.pod):
         start = time.monotonic()
         wait(lambda: expired(driver), timeout=20, interval=0.2)
         print(f"E55 API partition detected after {time.monotonic() - start:.3f} s, drops {partition.drops()}")
