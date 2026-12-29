@@ -5,8 +5,8 @@ target=${1:?Expected an OCI registry path ending in /charts}
 version=$(ci/release-version.sh)
 controller=$(cat bin/controller-image.txt)
 [[ "$controller" =~ ^[a-z0-9./:-]+@sha256:[0-9a-f]{64}$ ]]
-: "${TUNDRA_EXPORTER_IMAGE:?Missing exporter digest from the NFS tests}"
-exporter=$(ci/exporter-image.sh)
+exporter=$(ci/release-exporter.sh tested)
+read -r arcticwolf _ < ci/arcticwolf-release
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 ci/package-chart.sh "$version" "$controller" "$exporter" "$work"
@@ -46,7 +46,7 @@ helm install tundra $target/tundra --version $version --namespace tundra-system 
 \`\`\`
 
 - Controller: \`$controller\`
-- ArcticWolf: \`$exporter\`
+- ArcticWolf $arcticwolf: \`$exporter\`
 
 ## Upgrade an existing installation
 

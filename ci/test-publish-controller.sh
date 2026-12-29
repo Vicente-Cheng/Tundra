@@ -19,6 +19,11 @@ check_tags current "head sha-$GITHUB_SHA"
 MAIN_SHA=0000000000000000000000000000000000000000 ci/publish-controller.sh "$registry/stale"
 check_tags stale "sha-$GITHUB_SHA"
 
+# PR NFS tests follow head. Simulate release publication with the reviewed pin.
+TUNDRA_EXPORTER_IMAGE=$(ci/release-exporter.sh pin)
+export TUNDRA_EXPORTER_IMAGE
+# A candidate manifest can be public before the stable tag exists.
+docker buildx imagetools inspect "$TUNDRA_EXPORTER_IMAGE"
 for version in v1.2.3 v1.2.4-rc.1; do
   GITHUB_REF="refs/tags/$version"
   ci/publish-controller.sh "$registry/release"

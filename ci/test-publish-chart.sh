@@ -25,6 +25,8 @@ assert env["ARCTICWOLF_IMAGE"] == os.environ["TUNDRA_EXPORTER_IMAGE"]
 assert env["ARCTICWOLF_CLIENTS"] == '["*"]'
 PY
 
+read -r arcticwolf _ < ci/arcticwolf-release
+grep -Fx -- "- ArcticWolf $arcticwolf: \`$TUNDRA_EXPORTER_IMAGE\`" "$out/notes.md"
 grep -Fx "helm show crds $target/tundra --version $version | kubectl apply -f -" "$out/notes.md"
 grep -Fx "helm upgrade tundra $target/tundra --version $version -n tundra-system --wait" "$out/notes.md"
 grep -F "/blob/v$version/README.md#nfsv3-locking" "$out/notes.md"
