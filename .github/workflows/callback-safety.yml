@@ -7,6 +7,9 @@ on:
       - .github/workflows/callback-safety.yml
       - ci/safety/**
       - test/qemu/**
+      - internal/heartbeat/**
+      - examples/standard-ha/**
+      - cmd/heartbeat.go
       - internal/fencing/**
       - internal/recovery/**
       - ci/granted/**
@@ -130,6 +133,9 @@ jobs:
       - name: Build the lab-only fencing provider
         if: matrix.scenario == 'provider' || matrix.scenario == 'standard' || matrix.scenario == 'controller'
         run: go build -o bin/qemu-provider ./test/qemu
+      - name: Check the heartbeat agent for data races
+        if: matrix.manager == 'fast'
+        run: go test -race -shuffle=on -count=10 ./internal/heartbeat
       - name: Prepare instrumented controller and pinned transfer helpers
         run: |
           ci/install-tool.sh helm
@@ -138,6 +144,15 @@ jobs:
           ci/safety/build.sh
       - name: Start three kernels and register NFS CSI
         run: lab28/ci/failover/setup.sh
+      - name: Import the same Tundra image on both writer nodes
+        if: matrix.manager == 'fast'
+        run: |
+          image="tundra-controller:$(git rev-parse HEAD)"
+          echo "TUNDRA_SIDECAR_IMAGE=$image" >> "$GITHUB_ENV"
+          for guest in 192.168.241.2 192.168.241.3; do
+            docker save "$image" | ssh -i "$TUNDRA_LAB/id" -o BatchMode=yes -o StrictHostKeyChecking=yes \
+              -o "UserKnownHostsFile=$TUNDRA_LAB/known_hosts" "ubuntu@$guest" "sudo k3s ctr images import -"
+          done
       - name: Prepare dedicated data and state disks
         run: ci/failover/storage.sh
       - name: Verify stale cookies on reused TCP tuples in a private namespace
@@ -158,7 +173,7 @@ jobs:
             kubectl -n tundra-system logs deployment/tundra --tail=60 || true
             kubectl -n tundra-system get leases || true
             if [[ "$TUNDRA_MANAGER_MODE" == fast ]]; then
-              kubectl -n tundra-system logs -l tundra-lab=heartbeat --tail=15 || true
+              kubectl -n tundra-lab logs -l storage.polr.io/export-uid -c heartbeat --tail=15 || true
             fi
           fi
           if [[ ( "$SCENARIO" == return || "$SCENARIO" == provider ) && -f "$TUNDRA_LAB/server-a/return.console" ]]; then
