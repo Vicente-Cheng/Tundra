@@ -1,4 +1,4 @@
-package main
+package fencehost
 
 import (
 	"errors"

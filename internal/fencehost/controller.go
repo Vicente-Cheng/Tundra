@@ -1,4 +1,4 @@
-package main
+package fencehost
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 	"github.com/Vicente-Cheng/Tundra/internal/recovery"
 )
 
-// E53 keeps the hardware reservation on disk and takes transfer decisions
+// The host keeps the hardware reservation on disk and takes transfer decisions
 // only from the manager's journal. The adapter is the sole provider writer.
 type clusterJournal struct {
 	Metadata struct {
@@ -23,7 +23,7 @@ type clusterJournal struct {
 
 func (p *provider) kubectl(ctx context.Context, verb string, args ...string) *exec.Cmd {
 	name := "configmap/tundra-ha-" + p.approved.Fence.Operation.ExportUID
-	cmd := exec.CommandContext(ctx, "kubectl", append([]string{"-n", "tundra-system", verb, name}, args...)...)
+	cmd := exec.CommandContext(ctx, "kubectl", append([]string{"-n", p.namespace, verb, name}, args...)...)
 	cmd.Stderr = os.Stderr
 	return cmd
 }
@@ -109,7 +109,7 @@ func acceptDecision(old, next recovery.Checkpoint) error {
 }
 
 // Publish only Begin, ReserveResets and Elect. Persist locally first. Any
-// conflict stops the lab before dispatch, with no automatic repair or retry.
+// conflict stops the host before dispatch, with no automatic repair or retry.
 func (p *provider) commitProviderStep(ctx context.Context) error {
 	if err := p.save(); err != nil {
 		return err

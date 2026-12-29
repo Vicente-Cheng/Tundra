@@ -1,4 +1,4 @@
-package main
+package fencehost
 
 import (
 	"context"
@@ -36,6 +36,7 @@ func setupLab(t *testing.T, id string) *lab {
 	}
 	l := &lab{calls: map[string]int{}}
 	l.dir = t.TempDir()
+	l.standard = id == "e51"
 	l.approved.Fence = fencing.FenceRequest{Operation: op, Decision: fencing.Decision{Ref: "hold", Term: 1, ExpiresAt: time.Now().Add(time.Minute)}}
 	if id == "e51" {
 		l.approved.RunID = "launch"

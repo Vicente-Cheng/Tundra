@@ -1,4 +1,4 @@
-package main
+package fencehost
 
 import (
 	"context"
@@ -30,7 +30,7 @@ func prepare(t *testing.T) (*lab, command) {
 
 func TestResetCrash(t *testing.T) {
 	if dir := os.Getenv("TUNDRA_TEST_RESET_CHILD"); dir != "" {
-		p := provider{dir: dir}
+		p := provider{dir: dir, standard: true}
 		must(t, read(filepath.Join(dir, filename), &p.state))
 		must(t, read(filepath.Join(dir, "journal.json"), &p.approved))
 		must(t, p.restore())
@@ -86,7 +86,7 @@ func TestConcurrentElection(t *testing.T) {
 	must(t, err)
 	results := make(chan error, 2)
 	for range 2 {
-		go func() { p := provider{dir: l.dir}; results <- p.execute("elect", payload, "e51") }()
+		go func() { p := provider{dir: l.dir, standard: true}; results <- p.execute("elect", payload, "e51") }()
 	}
 	first, second := <-results, <-results
 	if first != nil {

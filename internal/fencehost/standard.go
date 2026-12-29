@@ -1,4 +1,4 @@
-package main
+package fencehost
 
 import (
 	"context"
@@ -10,14 +10,14 @@ import (
 	"github.com/Vicente-Cheng/Tundra/internal/recovery"
 )
 
-// Only E51 opts into ordinary launches. The E48 probe remains recovery-only.
+// Standard HA opts into ordinary launches independently of recovery-only grants.
 type standardProvider struct{ *provider }
 
 var _ fencing.StandardProvider = standardProvider{}
 
 func (p standardProvider) approval() (*fencing.StandardRequest, error) {
 	t := p.approved.Transfer
-	if t == nil || p.approved.Recovery != nil || t.Operation != p.state.Enrollment || t.Operation.ProviderID != "e51" ||
+	if t == nil || p.approved.Recovery != nil || t.Operation != p.state.Enrollment || !p.standard ||
 		(t.Phase != fencing.AwaitStart && t.Phase != fencing.VerifyService && t.Phase != fencing.Available) {
 		return nil, fencing.ErrConflict
 	}
@@ -39,7 +39,7 @@ func (p standardProvider) GrantStandard(ctx context.Context, r fencing.StandardR
 	if err != nil {
 		return err
 	}
-	ref := "qemu/ordinary/" + op.ID
+	ref := op.ProviderID + "/ordinary/" + op.ID
 	if s.Standard != nil {
 		return s.IssueStandard(r, *a, ref, time.Now())
 	}
@@ -88,7 +88,7 @@ func (p standardProvider) AdmitStandard(ctx context.Context, start fencing.Stand
 	return p.save()
 }
 
-// restore runs under the directory lock before any E51 command except enroll.
+// restore runs under the directory lock before any Standard HA command except enroll.
 func (p *provider) restore() error {
 	c, j := p.state.Coordinator, p.approved
 	sum, err := p.state.checksum()
@@ -96,7 +96,7 @@ func (p *provider) restore() error {
 		return err
 	}
 	if c == nil || p.state.Checksum != sum || j.Recovery != nil || j.RunID == "" ||
-		j.Fence.Operation != p.state.Enrollment || p.state.Enrollment.ProviderID != "e51" ||
+		j.Fence.Operation != p.state.Enrollment || !p.standard ||
 		c.Transfer.Operation != p.state.Enrollment || c.Transfer.PlanDigest != j.PlanDigest ||
 		c.Transfer.SpecDigest != j.SpecDigest || !c.Transfer.Deadline.Equal(j.Fence.Decision.ExpiresAt) {
 		return fencing.ErrConflict
