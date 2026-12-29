@@ -36,6 +36,13 @@ class PartitionTests(unittest.TestCase):
     def tearDown(self):
         self.run.assert_called_with("sudo", "nft", "delete", "table", "ip", partition.TABLE)
 
+    def test_partition_includes_only_the_pinned_pod_and_source_node(self):
+        with partition.disconnect("10.42.1.4"):
+            self.assertIn("ip saddr { 192.168.241.2, 10.42.1.4 } ip daddr 192.168.241.1 tcp dport 6443",
+                          self.run.call_args.kwargs["data"])
+        with self.assertRaises(RuntimeError), partition.disconnect("192.168.241.3"):
+            self.fail("accepted a non-Pod address")
+
     def test_heal_keeps_original_writer(self):
         self.t.source_node.side_effect = [("uid", "Unknown")] * 3 + [("uid", "True")]
         self.exercise("heal")
