@@ -6,7 +6,8 @@ It provides durable reservations, checks the manager's journal and calls
 a trusted site executable for physical fencing, client resets and writer
 admission. Helm does not install it. The only adapter in this repository
 is for [disposable QEMU tests](testing.md#controller-driven-standard-ha-takeover).
-A deployment needs its own infrastructure adapter and trusted supervisor.
+The optional [Go supervisor](#supervise-a-transfer) automates the transfer
+on that host. The site must provide the adapter, authorization and facts.
 
 ## Trust boundary
 
@@ -21,9 +22,9 @@ A deployment needs its own infrastructure adapter and trusted supervisor.
   has infrastructure privileges. Never expose this CLI to tenants, a
   webhook, an NFSExport or an unauthenticated job queue.
 - Use a protected release namespace and a dedicated kubectl identity with
-  `get` and `patch` on the named journal ConfigMap. The supervisor handles
+  `get` and `patch` on the named journal ConfigMap. The site handles
   initial journal creation, client enrollment, writer preparation, leadership
-  and [observation publication](standard-ha.md#provider-journal). Serialize
+  and ongoing [serving assertions](standard-ha.md#provider-journal). Serialize
   these writes with the host. Neither heartbeat expiry nor a missing node
   proves that the old writer has stopped.
 - The site must enforce ownership at the hypervisor, network, storage and
@@ -70,7 +71,7 @@ directory sync. An interrupted commit can require manual intervention.
 
 ## Drive a transfer
 
-After independently deciding to isolate A, the trusted supervisor writes
+After independently deciding to isolate A, the trusted site writes
 `<dir>/journal.json` under the same locks. Freeze the following fields
 before submitting any command. Use Go field names and RFC 3339 timestamps.
 
@@ -85,7 +86,8 @@ before submitting any command. Use Go field names and RFC 3339 timestamps.
 The host reads the file independently of standard input. It checks the
 reservation on every subsequent invocation and persists provider progress in
 `<dir>/provider.json`. The manager advances the ConfigMap checkpoint. Use
-the same supervisor-controlled arguments for every command.
+the same site-controlled arguments for every command. Choose either the
+one-shot commands below or the [supervisor](#supervise-a-transfer).
 
 ```sh
 dir=/var/lib/tundra-fence/transfer-01
@@ -112,6 +114,63 @@ as an unknown outcome. Stop and inspect the original records and actual
 infrastructure. Never replay an uncertain reset or launch. Missing records,
 expired authority, lost isolation or a pending effect block new admission.
 There is no automatic unfence, handback or second transfer.
+
+## Supervise a transfer
+
+Run one process per private directory on the independent authority host.
+The supervisor needs the same privileges and protected inputs as the CLI.
+It holds `.authority.lock` for its lifetime to exclude other supervisors
+and one-shot commands. Keep this file in place across restarts.
+
+```sh
+go build -o bin/tundra-supervisor ./cmd/tundra-supervisor
+bin/tundra-supervisor --dir /var/lib/tundra-fence/transfer-01 \
+  --adapter /opt/site/bin/nfs-fence --namespace tundra-system
+```
+
+The process can start before the outage. It waits for the site's atomic
+publication of `journal.json`. Publishing this file authorizes enrollment.
+Never generate it solely from missed heartbeats. After enrollment, the
+site reports independent observations in `<dir>/evidence.json` using
+the same atomic publication rules. Use the exact checkpoint `Version`,
+the time the facts were observed and a
+[StandardView](../internal/fencing/standard.go). For example, after verifying
+the manager has withdrawn the endpoint and writer admission is closed,
+construct the initial report from the enrolled checkpoint.
+
+```sh
+jq --arg at "$observed_at" '{
+  Version: .Version, ObservedAt: $at,
+  View: (.Transfer | {Operation, PlanDigest, SpecDigest, AdmissionClosed: true})
+}' checkpoint.json
+```
+
+Use UTC RFC 3339 timestamps and synchronized clocks. Reports must be less
+than 30 seconds old. Keep all identity fields and positive prerequisites
+in each subsequent report. Recheck them before publishing.
+
+| Checkpoint | Site evidence and supervisor behavior |
+| --- | --- |
+| AwaitFence | Confirm admission closure as above. Go issues the authorized cut. After verifying the exact proof and continued isolation, retire A and prepare the frozen client plan. Replace the report at the same revision with `BackendGone` and `ClientsPrepared` true. |
+| AwaitResets | Go reserves and dispatches once. With `ResetsReserved` true, verify every receipt and old socket removal. Report `ResetsConfirmed` and `OldTransportsGone` true. Go independently queries the adapter for receipts. |
+| AwaitStart | Refresh those facts at the new version. Go obtains the approved grant and publishes its status. Only after the manager pins `StartRef` may Go admit the reserved run. |
+| AwaitStart with a pinned grant | After launch verify the exact live run and report `Start` with all [StandardRun](../internal/fencing/standard.go) identities and serving state. Leave `Grace` absent. |
+| VerifyService | Verify the original run, routes and fresh post-grace I/O. Include the final grace counters, `RoutesVerified`, `PostGraceIO` and any observed lock loss. |
+| Available | The supervisor exits successfully. The site must continue to verify and publish fresh `serving.json` for that exact container. |
+
+Go reads live provider status under lock, preserves the observation time and
+conditionally publishes one observation per revision. The manager alone
+advances the policy. An older revision in the same term waits for replacement.
+The supervisor never overwrites a pending observation or elects a leader.
+Stop it before an independently authorized leadership change.
+
+SIGTERM requests a stop between transactions. On interruption, inspect
+the original files, manager journal and physical state before restarting
+with identical arguments. A reserved reset requires independent receipts
+even if no reply arrived. A pending cut or launch, stale evidence, API
+error or conflicting decision stops progress. Keep admission closed and
+investigate. Never clear reservations or retry an ambiguous effect.
+See [E57](testing.md#external-supervisor-restart) for the QEMU crash test.
 
 ## Site adapter protocol
 

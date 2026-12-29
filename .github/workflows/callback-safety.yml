@@ -15,6 +15,7 @@ on:
       - test/qemu/**
       - internal/fencehost/**
       - cmd/tundra-fence/**
+      - cmd/tundra-supervisor/**
       - internal/heartbeat/**
       - pkg/provider/**
       - cmd/render-heartbeat/**
@@ -126,6 +127,10 @@ jobs:
           - scenario: controller
             manager: steady
             name: E54 / Standard HA with steady manager
+          - scenario: controller
+            manager: fast
+            supervised: 'true'
+            name: E57 / external fencing supervisor restart
           - scenario: ordinary
             name: E49 / negative control for ordinary startup with missing reclaims
     name: Agent / ${{ matrix.name }}
@@ -136,6 +141,7 @@ jobs:
       TUNDRA_EXPORTER_IMAGE: ${{ needs.image.outputs.exporter }}
       SCENARIO: ${{ matrix.scenario }}
       TUNDRA_MANAGER_MODE: ${{ matrix.manager }}
+      TUNDRA_SUPERVISED: ${{ matrix.supervised }}
     steps: &lab
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -161,6 +167,9 @@ jobs:
         if: matrix.scenario == 'controller'
         run: |
           go build -o bin/tundra-fence ./cmd/tundra-fence
+          if [[ "${TUNDRA_SUPERVISED:-}" == true ]]; then
+            go build -o bin/tundra-supervisor ./cmd/tundra-supervisor
+          fi
           chmod 0755 ci/safety/fence_adapter.py
       - name: Build the provider heartbeat renderer
         if: matrix.manager == 'fast'

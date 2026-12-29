@@ -899,3 +899,20 @@ Each trial uploads `fast-trial.json` in `fast-<attempt>-<trial>` for 14 days.
 The summary checks the run, attempt, revision, image and trial ID. Use
 **Re-run all jobs** to collect a new complete sample. Rerunning only
 failed jobs leaves the other trials missing from the new attempt.
+
+### External supervisor restart
+
+E57 runs the [Go supervisor](fencing-host.md#supervise-a-transfer) through
+the E55 API partition and power loss on three independent kernels. The
+[site fixture](../ci/safety/supervised.py) supplies local observations.
+Only Go submits transfer observations and dispatches provider operations.
+The manager must confirm each decision. The site still prepares the writer,
+retires A after proof, switches the Lease and reports ongoing health.
+
+After both kernel resets, the adapter withholds its reply. The fixture
+sends SIGKILL to the supervisor, verifies the durable reservation and both
+receipts and starts a fresh process. The adapter logs dispatches before
+execution. Require exactly one cut, one reset batch and one launch in
+order, matching final checkpoints, and the same end-to-end lock, callback
+and control export checks as E55. This crash trial runs separately from
+E56 latency samples. The authority disk and manager survive.

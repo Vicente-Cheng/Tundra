@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import standard
+import supervised
 import takeover
 
 
@@ -16,6 +17,17 @@ class StandardTests(unittest.TestCase):
 
     def digest(self):
         return standard.spec_digest(self.pod, self.config, self.secret, hashlib.sha256(b"test").hexdigest())
+
+    def test_supervisor_reset_window(self):
+        checkpoint = dict(ResetsReserved=True, Transfer=dict(Phase="AwaitResets"))
+        # The Go provider omits Standard until a grant exists.
+        state = dict(Coordinator=checkpoint, Status=dict(Recovery=None), Attached=False)
+        supervised.check_reservation(checkpoint, state)
+        for grant in ("Standard", "Recovery"):
+            with patch.dict(state["Status"], {grant: {}}), self.assertRaisesRegex(RuntimeError, "early grant"):
+                supervised.check_reservation(checkpoint, state)
+        with self.assertRaisesRegex(RuntimeError, "reservation"):
+            supervised.check_reservation(dict(checkpoint, ResetsReserved=False), state)
 
     def test_spec_pins(self):
         before = self.digest()
