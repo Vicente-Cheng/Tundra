@@ -699,7 +699,7 @@ This experiment runs standalone Pods. It does not change the controller,
 Helm chart or the supported NFSExport API. Each cell starts a fresh
 three-kernel k3s lab with client C, writer A and peer B. B also hosts the
 successor in cross-node trials. The workflow resolves ArcticWolf head once
-and pins the same digest for all 12 jobs.
+and pins the same digest for all jobs in the matrix.
 
 Both modes move the same two QEMU disks to keep the storage fixture
 constant. Only the PVC writer mounts the state disk. The Secret writer
@@ -725,8 +725,8 @@ original CSI mounts and descriptors open. Verify peer exclusion for flock
 and fcntl before release, then acquisition of both after release. A healthy
 Pod or a successful file operation alone cannot pass a case.
 
-The [summary](../ci/state/summary.py) uses one sample per cell. Time starts
-at the delete or kill request, or at the VM power cut. The first verified
+Each trial produces one sample. Time starts at the delete or kill request,
+or at the VM power cut. The first verified
 I/O is the first write, fsync and read-back sample after the old writer
 was confirmed offline. Gap spans the two samples around that interruption.
 Pod readiness and final grace observation are separate runner timestamps.
@@ -738,6 +738,32 @@ Inspect each job log and its 14-day result artifact. Missing, failed and
 mixed-attempt trials cannot pass the summary. Re-run all jobs for a new
 comparison. Results apply only to this topology. A Secret claim neither
 isolates storage nor prevents a disconnected writer from serving file I/O.
+
+### State backend stability matrix
+
+E59 extends [E58](#arcticwolf-state-backend-comparison) in the same
+workflow. Trial 1 covers all six scenarios. Subsequent trials repeat
+SIGKILL, planned A-to-B transfer and the second Service restart. Each
+job uses a new lab. The default five trials give 36 jobs including the
+six single-run controls. Manual dispatch accepts 1 (E58 only), 5, 10
+or 20 trials per backend for the repeated scenarios.
+
+The [summary](../ci/state/summary.py) counts verified jobs separately
+from complete pairs. A pair requires one PVC and one Secret result with
+the same scenario, trial number, image digest, revision, run and attempt.
+Both must pass all checks, including the unchanged export in the
+two-Service case. Only complete pairs contribute to timing distributions.
+Setup failures, missing evidence and failed checks leave the run red.
+Inspect the failing job to distinguish a lab issue from a recovery failure.
+
+Read the individual rows alongside the nearest-rank p50, p95 and maximum.
+At five or ten samples p95 equals the maximum. Independent runners can
+differ in scheduling and download time. Compare Pod readiness with first
+verified I/O before attributing a delay to state handoff. These samples
+cannot establish a production latency bound or qualify a new default.
+
+Run `python3 -B -m unittest discover -s ci/state` to check the matrix
+and evidence rules locally.
 
 ### Standard HA takeover
 
