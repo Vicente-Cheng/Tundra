@@ -60,7 +60,12 @@ type ExportLocking struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.locking) || !self.locking.enabled || !has(self.service) || self.service.type == 'ClusterIP'",message="locking requires a ClusterIP service"
 // +kubebuilder:validation:XValidation:rule="!has(self.haMode) || self.haMode != 'Standard' || (has(self.locking) && self.locking.enabled)",message="Standard HA requires locking"
 // +kubebuilder:validation:XValidation:rule="(has(self.haMode) && self.haMode == 'Standard') == (has(oldSelf.haMode) && oldSelf.haMode == 'Standard')",message="Standard HA must be selected at creation"
+// +kubebuilder:validation:XValidation:rule="!has(self.fastFailureDetection) || !self.fastFailureDetection || (has(self.haMode) && self.haMode == 'Standard')",message="Fast failure detection requires Standard HA"
+// +kubebuilder:validation:XValidation:rule="(has(self.fastFailureDetection) && self.fastFailureDetection) == (has(oldSelf.fastFailureDetection) && oldSelf.fastFailureDetection)",message="Fast failure detection must be selected at creation"
 type NFSExportSpec struct {
+	// FastFailureDetection requires a provider-renewed writer Lease for readiness.
+	// Expiry signals suspicion only. The provider must still fence the writer.
+	FastFailureDetection bool `json:"fastFailureDetection,omitempty"`
 	// HAMode selects provider-controlled startup for a new locking export.
 	// +kubebuilder:validation:Enum=Disabled;Standard
 	// +kubebuilder:default=Disabled
@@ -89,6 +94,8 @@ type Endpoint struct {
 
 // HAStatus summarizes the provider journal. It never grants access to storage.
 type HAStatus struct {
+	// LeaseUID pins the provider heartbeat across renewals and writer changes.
+	LeaseUID      string `json:"leaseUID,omitempty"`
 	ServiceUID    string `json:"serviceUID,omitempty"`
 	JournalUID    string `json:"journalUID,omitempty"`
 	OperationID   string `json:"operationID,omitempty"`
