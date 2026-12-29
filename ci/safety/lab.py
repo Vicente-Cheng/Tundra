@@ -17,6 +17,7 @@ import managed
 import ordinary
 import partition
 import provider
+import reset_control
 import stability
 import takeover
 
@@ -139,6 +140,9 @@ def recover(policy, export, scenario, control=None, tracked=False):
         wait(lambda: check_grace(run(*k, "logs", export.server, "-c", "arcticwolf")))
         holder("touch /tmp/checkpoint-1; until test -s /tmp/heartbeat-1.json; do sleep 1; done")
         node = "server-a"
+    elif scenario in reset_control.CASES:
+        reset_control.exercise(transfer, export, control, original, scenario)
+        return
     elif scenario == "ordinary":
         ordinary.exercise(transfer, export, control, original)
         return
@@ -188,8 +192,9 @@ def recover(policy, export, scenario, control=None, tracked=False):
 
 def main(scenario):
     require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "disposable lab required")
-    isolated = ("controller", "standard", "ordinary", "provider", *fenced.PORTS, *faults.SCENARIOS, *partition.SCENARIOS)
-    require(scenario in ("multi", "planned", "restart", "loss", "reset", *isolated), "unknown scenario")
+    isolated = ("controller", "standard", "ordinary", "provider", "loss",
+                *fenced.PORTS, *faults.SCENARIOS, *partition.SCENARIOS)
+    require(scenario in ("multi", "planned", "restart", "reset", *isolated), "unknown scenario")
     tracked = os.environ.get("TUNDRA_TRACK_RECONNECTS") == "true"
     require(not tracked or scenario in ("planned", "controller"), "invalid E62 scenario")
     policy = Agent(scenario == "multi")
@@ -207,6 +212,14 @@ def main(scenario):
                 recover(policy, primary, scenario, control, tracked)
             if tracked:
                 managed.expect(primary)
+            if scenario in reset_control.CASES:
+                mode = "no reset" if scenario == "loss" else "NFS-only reset"
+                result = (f"{reset_control.CASES[scenario]} negative control ({mode}): lost exclusion. "
+                          "Both clients notified, zero reclaims. Fresh peer acquired both locks before release. "
+                          "Do not count as successful recovery.")
+                print("::warning::" + result)
+                summary(result)
+                return  # Discard the hard mounts without releasing the original locks.
             if scenario == "ordinary":
                 result = ("E49 negative control reproduced unsafe ordinary startup. A CSI write completed "
                           "before grace ended and a fresh peer acquired both locks before release.")
