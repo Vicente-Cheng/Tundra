@@ -13,6 +13,8 @@ on:
       - .github/workflows/callback-safety.yml
       - ci/safety/**
       - test/qemu/**
+      - internal/fencehost/**
+      - cmd/tundra-fence/**
       - internal/heartbeat/**
       - pkg/provider/**
       - cmd/render-heartbeat/**
@@ -153,14 +155,19 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Build the lab-only fencing provider
-        if: matrix.scenario == 'provider' || matrix.scenario == 'standard' || matrix.scenario == 'controller'
+        if: matrix.scenario == 'provider' || matrix.scenario == 'standard'
         run: go build -o bin/qemu-provider ./test/qemu
+      - name: Build the external fencing host and prepare the lab adapter
+        if: matrix.scenario == 'controller'
+        run: |
+          go build -o bin/tundra-fence ./cmd/tundra-fence
+          chmod 0755 ci/safety/fence_adapter.py
       - name: Build the provider heartbeat renderer
         if: matrix.manager == 'fast'
         run: go build -o bin/render-heartbeat ./cmd/render-heartbeat
       - name: Check the heartbeat agent for data races
         if: matrix.manager == 'fast'
-        run: go test -race -shuffle=on -count=10 ./internal/heartbeat ./pkg/provider
+        run: go test -race -shuffle=on -count=10 ./internal/heartbeat ./pkg/provider ./internal/fencehost
       - name: Prepare instrumented controller and pinned transfer helpers
         run: |
           ci/install-tool.sh helm

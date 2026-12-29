@@ -10,7 +10,8 @@ import uuid
 
 import fast
 from fixture import LAB, require, run, wait
-from provider import call
+from provider import call, publish
+import qemu
 import returning
 from standard import GATE, POD, RUN
 
@@ -140,6 +141,13 @@ class ControllerLab:
         export = self.export
         export.server = "pod/" + name
         pod = export.get(export.server)
+        if name == PRIMARY:
+            work = Path(os.environ["TUNDRA_LAB"])
+            owner = dict(ProviderID="e51", ClusterID=qemu.get("namespace/kube-system")["metadata"]["uid"],
+                         JournalUID=self.uid, Source=qemu.writer(work, "server-a", pod["metadata"]["uid"]),
+                         Data=qemu.volume(work, "data"), State=qemu.volume(work, "state"), PreviousEpoch=1)
+            publish(work, {export.uid: owner}, "owners.json")
+            print("Registered both backing volumes before publishing A", flush=True)
         if self.fast and name == PRIMARY:
             fast.assign(self, pod)
         uid = pod["metadata"]["uid"]

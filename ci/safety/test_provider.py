@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+import fence_adapter
 import provider
 import qemu
 
@@ -82,3 +83,25 @@ class ProviderTests(unittest.TestCase):
         run.return_value.returncode = 1
         with self.assertRaisesRegex(RuntimeError, "unexpected exit"):
             provider.call("grant", {}, reject=True)
+
+    @patch("fence_adapter.standard.hardware")
+    def test_external_adapter_requires_hardware_evidence(self, hardware):
+        directory = self.work / "e51"
+        directory.mkdir()
+        op = dict(PreviousEpoch=1, Source={"InstanceID": "a"}, Data={"VolumeID": "d"}, State={"VolumeID": "s"})
+        enrollment = dict(Fence={"Operation": op}, JournalUID="journal", RunID="run", PlanDigest="p", SpecDigest="s")
+        provider.publish(directory, enrollment)
+        message = dict(Action="cut", Protocol="tundra.fencing/v1", Challenge="new", Enrollment=enrollment, Epoch=2)
+        with patch.dict(provider.os.environ, TUNDRA_LAB=str(self.work)):
+            with self.assertRaises(RuntimeError):
+                fence_adapter.execute("cut", dict(message, Epoch=1))
+            hardware.assert_not_called()
+            hardware.side_effect = RuntimeError("disk busy")
+            with self.assertRaisesRegex(RuntimeError, "disk busy"):
+                fence_adapter.execute("cut", message)
+            hardware.side_effect = None
+            reply = fence_adapter.execute("cut", message)
+            hardware.assert_called_with("cut", op)
+            self.assertEqual((reply["Challenge"], reply["Result"], reply["DataID"], reply["StateID"]),
+                             ("new", "detached", "d", "s"))
+            self.assertTrue(reply["SourceIsolated"] and reply["DataExclusive"] and reply["StateExclusive"])
