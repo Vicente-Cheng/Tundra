@@ -8,7 +8,9 @@ on:
       - ci/safety/**
       - test/qemu/**
       - internal/heartbeat/**
-      - examples/standard-ha/**
+      - pkg/provider/**
+      - cmd/render-heartbeat/**
+      - charts/tundra/templates/heartbeat.yaml
       - cmd/heartbeat.go
       - internal/fencing/**
       - internal/recovery/**
@@ -133,9 +135,12 @@ jobs:
       - name: Build the lab-only fencing provider
         if: matrix.scenario == 'provider' || matrix.scenario == 'standard' || matrix.scenario == 'controller'
         run: go build -o bin/qemu-provider ./test/qemu
+      - name: Build the provider heartbeat renderer
+        if: matrix.manager == 'fast'
+        run: go build -o bin/render-heartbeat ./cmd/render-heartbeat
       - name: Check the heartbeat agent for data races
         if: matrix.manager == 'fast'
-        run: go test -race -shuffle=on -count=10 ./internal/heartbeat
+        run: go test -race -shuffle=on -count=10 ./internal/heartbeat ./pkg/provider
       - name: Prepare instrumented controller and pinned transfer helpers
         run: |
           ci/install-tool.sh helm

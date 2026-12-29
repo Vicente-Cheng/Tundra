@@ -42,20 +42,22 @@ class FastDetectionTests(unittest.TestCase):
         self.assertEqual(json.loads(t.k.call_args.args[-1])[0]["value"], "node")
         self.assertEqual(json.loads(run.call_args.kwargs["data"])["preconditions"], {"uid": "writer"})
 
+    @patch("fast.check_access")
     @patch("fast.run")
-    def test_account_can_patch_only_the_export_lease(self, run):
+    def test_helm_enrollment_and_provider_lease_assignment(self, run, check):
         driver = Mock()
         driver.name = "tundra-ha-export"
+        driver.export.uid = "export"
         run.return_value = json.dumps({"metadata": {"uid": "lease", "resourceVersion": "5"}})
         fast.prepare(driver)
-        resources = [json.loads(c.kwargs["data"]) for c in run.call_args_list if "data" in c.kwargs]
-        by_kind = {obj["kind"]: obj for obj in resources}
-        self.assertEqual(by_kind["Role"]["rules"], [{"apiGroups": ["coordination.k8s.io"],
-                         "resources": ["leases"], "resourceNames": [driver.name], "verbs": ["patch"]}])
-        self.assertEqual(by_kind["RoleBinding"]["subjects"], [
-            {"kind": "ServiceAccount", "name": driver.name, "namespace": fast.LAB}])
-        self.assertEqual(by_kind["Lease"]["spec"], {"leaseDurationSeconds": 7})
-        self.assertNotIn("Pod", by_kind)
+        upgrade, create = run.call_args_list
+        self.assertEqual(upgrade.args[:3], ("helm", "upgrade", "tundra"))
+        value = upgrade.args[upgrade.args.index("--set-json") + 1]
+        self.assertEqual(value, "heartbeat.exports=" + json.dumps([{"namespace": fast.LAB, "exportUID": "export"}]))
+        check.assert_called_once_with("export")
+        lease = json.loads(create.kwargs["data"])
+        self.assertEqual(lease["kind"], "Lease")
+        self.assertEqual(lease["spec"], {"leaseDurationSeconds": 7})
 
         for node, pod_uid, expected in (("server-a", "primary", "5"), ("server-b", "successor", "primary")):
             run.reset_mock()
@@ -67,27 +69,24 @@ class FastDetectionTests(unittest.TestCase):
             self.assertEqual((uid["value"], guard["value"]), ("lease", expected))
             self.assertEqual(replacement["value"], {"holderIdentity": pod_uid, "leaseDurationSeconds": 7})
 
-    @patch.dict(os.environ, TUNDRA_EXPORTER_IMAGE="exporter", TUNDRA_SIDECAR_IMAGE="tundra:sha")
-    def test_native_sidecar_is_the_only_token_consumer(self):
+    @patch.dict(os.environ, TUNDRA_EXPORTER_IMAGE="exporter")
+    @patch("fast.render")
+    def test_provider_receives_complete_templates(self, render):
         for name, node in ((PRIMARY, "server-a"), (fast.POD, "server-b")):
-            spec = writer("export", name, node, "run", "lease")["spec"]
-            self.assertEqual(spec["restartPolicy"], "Never")
-            self.assertFalse(spec["automountServiceAccountToken"])
-            self.assertEqual(spec["serviceAccountName"], "tundra-ha-export")
-            server, = spec["containers"]
-            delay, agent = spec["initContainers"]
-            self.assertEqual((agent["image"], agent["args"], agent["restartPolicy"]),
-                             ("tundra:sha", ["--heartbeat"], "Always"))
-            env = {v["name"]: v for v in agent["env"]}
-            self.assertEqual(env["TUNDRA_POD_UID"]["valueFrom"]["fieldRef"]["fieldPath"], "metadata.uid")
-            self.assertEqual(env["TUNDRA_LEASE_UID"]["value"], "lease")
-            self.assertEqual(env["TUNDRA_EXPORT_UID"]["value"], "export")
-            self.assertEqual(env["TUNDRA_LEASE_NAMESPACE"]["value"], "tundra-system")
-            mount, = agent["volumeMounts"]
-            self.assertTrue(mount["readOnly"])
-            self.assertEqual(mount["name"], "heartbeat-api")
-            for container in (server, delay):
-                self.assertNotIn(mount["name"], [m["name"] for m in container.get("volumeMounts", [])])
-            token, ca = spec["volumes"][-1]["projected"]["sources"]
-            self.assertEqual(token["serviceAccountToken"]["path"], "token")
-            self.assertEqual(ca["configMap"]["name"], "kube-root-ca.crt")
+            self.assertIs(writer("export", name, node, "run", "lease"), render.return_value)
+            pod, uid, lease = render.call_args.args
+            self.assertEqual((uid, lease), ("export", "lease"))
+            self.assertEqual(pod["metadata"]["namespace"], fast.LAB)
+            self.assertEqual("schedulingGates" in pod["spec"], node == "server-b")
+            self.assertEqual(pod["spec"]["initContainers"][0]["name"], "wait-for-routing")
+
+    @patch("fast.subprocess.run")
+    def test_rbac_errors_are_not_denials(self, run):
+        yes = Mock(returncode=0, stdout="yes")
+        no = Mock(returncode=1, stdout="no")
+        run.side_effect = [yes, no, no]
+        fast.check_access("export")
+        for response in (yes, Mock(returncode=1, stdout="")):
+            run.side_effect = [yes, response]
+            with self.assertRaises(RuntimeError):
+                fast.check_access("export")
