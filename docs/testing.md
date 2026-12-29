@@ -856,3 +856,44 @@ Compare the power-cut-to-first-verified-I/O interval with E54 in the
 same workflow. A sub-minute recovery is the experimental target. The
 comparison includes both earlier detection and expedited, fenced Pod
 retirement. It cannot isolate the cost of either change.
+
+### Fast detection stability matrix
+
+E56 aggregates independent [E55 trials](#fast-failure-detection) in
+[Callback safety](../.github/workflows/callback-safety.yml). Pull requests
+matching that workflow and manual runs with `trials=all` run five E55
+trials alongside the other safety checks. To run only the fast detection
+matrix, select **Run workflow** and choose 5, 10 or 20 trials. Each trial
+uses a fresh hosted runner, three independent Linux kernels, a new pair
+of disks and new CSI mounts. Up to five trials run concurrently. All
+trials in a run use the same Tundra revision and resolved ArcticWolf digest.
+
+Each trial first isolates the API path and verifies recovery on the same
+writer without a transfer. It then cuts power to A and checks fenced
+takeover by B. The summary reports these intervals in milliseconds.
+
+- API partition detection starts when the lab blocks API traffic.
+- Heartbeat expiry, fence verification, first verified I/O on the original
+  mount, grace confirmation and export readiness start at power loss.
+  The Lease runs from its last renewal, which can precede power loss.
+- The transfer gap spans the two verified client samples around takeover.
+  The maximum gap covers the full checkpoint window, including the API
+  partition. Both include the sampler interval.
+
+Lock recovery requires both recorded clients notified, two grants, zero
+refusals, peer exclusion until release, acquisition of both locks after
+release and a fresh GRANTED callback. The report counts verified outcomes
+against all planned trials. A cleanup failure can leave lock recovery
+verified while excluding the trial from latency statistics.
+
+Only complete trials enter nearest-rank P50, P95 and maximum calculations.
+With fewer than 20 observations P95 is the maximum. Treat the results as
+observations of the disposable lab. A missing, invalid or incomplete trial
+fails E56 even if other trials pass. Inspect the last recorded phase and
+the corresponding job log to identify the cause. A setup failure alone
+provides no lock recovery evidence.
+
+Each trial uploads `fast-trial.json` in `fast-<attempt>-<trial>` for 14 days.
+The summary checks the run, attempt, revision, image and trial ID. Use
+**Re-run all jobs** to collect a new complete sample. Rerunning only
+failed jobs leaves the other trials missing from the new attempt.
