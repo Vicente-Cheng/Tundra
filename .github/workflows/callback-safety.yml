@@ -103,6 +103,9 @@ jobs:
           - scenario: planned
             track: 'true'
             name: E62 / managed reconnects during planned transfer
+          - scenario: planned
+            track: both
+            name: E63 / two client agents during planned transfer
           - scenario: loss
             name: E44 / negative control / lost exclusion without reset
           - scenario: reset
@@ -132,6 +135,10 @@ jobs:
             manager: steady
             track: 'true'
             name: E54 + E62 / Standard HA with steady manager and managed reconnects
+          - scenario: controller
+            manager: steady
+            track: both
+            name: E63 / two client agents during Standard HA power loss
           - scenario: ordinary
             name: E49 / negative control for ordinary startup with missing reclaims
     name: Agent / ${{ matrix.name }}
@@ -183,6 +190,9 @@ jobs:
           ci/safety/build.sh
       - name: Start three kernels and register NFS CSI
         run: lab28/ci/failover/setup.sh
+      - name: Run the reconnect agent on the peer kernel
+        if: env.TUNDRA_TRACK_RECONNECTS == 'both'
+        run: ci/safety/peer-agent.sh
       - name: Import the same Tundra image on both writer nodes
         if: matrix.manager == 'fast'
         run: |
@@ -232,6 +242,9 @@ jobs:
           done
           rpcinfo -p || true
           kubectl -n tundra-system logs ds/tundra-conntrack --tail=60 || true
+          if [[ ${TUNDRA_TRACK_RECONNECTS:-} == both ]]; then
+            kubectl -n tundra-system logs ds/tundra-peer-conntrack --tail=60 || true
+          fi
           kubectl get endpointslices -A -o wide || true
           sudo nft list tables || true
           for table in $(sudo nft list tables | awk '/^table ip tundra_(cb|auto)_[a-f0-9]+$/ {print $3}'); do
