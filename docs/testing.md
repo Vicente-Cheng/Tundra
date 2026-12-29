@@ -148,9 +148,9 @@ E43 exercises two kinds of reuse.
 E44 keeps the holder on C and peer on B through an exporter restart, a
 planned A to B transfer or a fenced power cut with and without scoped
 socket resets. Two original locks and the I/O sampler stay active. Separate
-files exercise callbacks to C before and after the transition. A failed
-grace check stops the test before the second handoff. The power cut and
-disk transfer are limited to the disposable QEMU lab.
+files exercise callbacks to C before the transition and again after
+successful recovery. The unassisted power cut is a [negative control](#fenced-transport-recovery).
+The power cut and disk transfer are limited to the disposable QEMU lab.
 
 Only the isolated address reuse control installs manual rules. The CSI
 labs enable the agent through Helm and observe its table without signaling
@@ -464,10 +464,29 @@ fencing and recovery from a storage outage are outside this test.
 E45 in [Callback safety](../.github/workflows/callback-safety.yml) compares
 resetting TCP 2049 only, TCP 4045 only and both ports on the original
 clients. E44 keeps the unassisted and original scoped-reset controls.
-Each case uses fresh guests. All cases require two successful reclaims,
-zero refusals, continued exclusion, verified I/O, a fresh GRANTED callback
-and acquisition by the peer after release. A failed grace check stops
-the case. A successful callback before the power cut cannot satisfy it.
+Each case uses fresh guests.
+
+| Scenario | Expected result |
+| --- | --- |
+| E44 restart, planned transfer or scoped reset | Recovery |
+| E45 NLM-only or both ports | Recovery |
+| E44 no reset or E45 NFS-only | Negative control for lost exclusion |
+
+Recovery requires two successful reclaims, zero refusals, continued
+exclusion, verified I/O, a fresh GRANTED callback and acquisition by the
+peer after release. A failed grace check stops the case. A successful
+callback before the power cut cannot satisfy it.
+
+The negative controls leave the original NLM connections alone. Require
+two held locks on A, both recorded clients notified by B, zero reclaims,
+zero refusals and zero locks left on B after grace. A fresh peer on B
+must acquire both locks on the original files while the holder on C
+still reports both local write locks in fdinfo before and after the probe.
+Check the original CSI mounts and the independent control export throughout.
+A timeout, missing evidence, partial reclaim or successful recovery fails
+the control. A passing control warns of lost exclusion and contributes
+**no successful recovery**. Discard the lab with the original holder
+unreleased.
 
 Before cutting power, the lab records each client's established sockets
 and both sides of their conntrack entries. It requires exactly one socket
@@ -484,7 +503,8 @@ only on a disposable GitHub-hosted runner with a private QEMU network.
 4. Check the control export's NFS and NLM sockets on C. Attach the disks
    to B only after successful checks. A partial reset aborts the transfer.
    Operations on different clients are sequential and cannot be rolled back.
-5. Report grace, first verified I/O and post-transfer lock behavior separately.
+5. Report grace and post-transfer lock behavior. Measure first verified I/O
+   for recovery cases only.
    The second export uses independent storage on B outside the callback
    allowlist. Check its heartbeats, locks and release even on failure.
 
@@ -557,6 +577,13 @@ disk images before and after the observations.
 | --- | --- |
 | Heal | Remove the API rule without moving the disks. Require the original boot, exporter Pod and Service backend on A, fresh I/O and lock exclusion. |
 | Return | Fence A by cutting VM power. Verify exit and both released image locks before resetting either client. Transfer to B and verify both reclaims, grace and I/O before rebooting A. |
+
+After healing, Node readiness can precede recovery of the k3s exec tunnel.
+Poll read-only metrics on the original Pod every two seconds with a
+90-second retry window. Retry only the tunnel's HTTP 502 while dialing
+A's kubelet. Require the same backend and two held locks with no frozen
+locks or waiters before the final handoff. Never replay lock operations
+or callbacks to work around a tunnel failure.
 
 The [return test](../ci/safety/returning.py) starts the same root image
 with its CPUs paused. Through QMP it tries to attach each export image for
