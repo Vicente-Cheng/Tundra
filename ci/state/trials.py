@@ -5,9 +5,10 @@ import os
 from pathlib import Path
 import sys
 
+import mitigation
 from backend import BACKENDS, CASES
 
-REPEATED = ("kill", "planned", "multi")
+REPEATED = ("kill", "planned", *mitigation.CASES)
 RESULT = Path("bin/result.json")
 
 

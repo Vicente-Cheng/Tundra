@@ -10,6 +10,7 @@ import backend
 from summary import GRACE, artifact, distribution, report, validate
 from trials import identity, plan
 from test_reconnect import example
+from test_mitigation import evidence
 
 IMAGE = "ghcr.io/polrstorage/arcticwolf@sha256:" + "a" * 64
 
@@ -66,20 +67,24 @@ class StabilityTests(unittest.TestCase):
     @staticmethod
     def sample(cell):
         clean = cell["scenario"] not in ("kill", "power")
+        trace = example()
+        scoped = cell["scenario"] == "multi-scoped"
+        trace["policy"] = evidence(scoped)
+        trace["pending_s"] = {trace["old"][1]: 4 if scoped else 119}
         return dict(**identity(), **cell, predecessor="given back" if clean else "held", stage="complete",
-                    transport=example(), ready_ms=10, first_ms=1000, gap_ms=9, grace_ms=25, rejoined=True, grace=[GRACE],
-                    grace_verified=True, verified_exports=2 if cell["scenario"] == "multi" else 1,
+                    transport=trace, ready_ms=10, first_ms=1000, gap_ms=9, grace_ms=25, rejoined=True, grace=[GRACE],
+                    grace_verified=True, verified_exports=2 if cell["scenario"] in ("multi", "multi-scoped") else 1,
                     drops=1, peak_ms=12, frozen=int(cell["backend"] == "secret"))
 
     def test_plan(self):
         for n in (1, 5, 10, 20):
             cells = list(plan(str(n)))
-            self.assertEqual(len(cells), 6 + n * 6)
+            self.assertEqual(len(cells), 6 + n * 8)
             self.assertEqual(len(set(map(artifact, cells))), len(cells))
             for case in backend.CASES:
                 for mode in backend.BACKENDS:
                     trials = [c["trial"] for c in cells if c["scenario"] == case and c["backend"] == mode]
-                    count = n if case in ("kill", "multi", "planned") else 1
+                    count = n if case in ("kill", "multi", "multi-scoped", "planned") else 1
                     self.assertEqual(trials, list(range(1, count + 1)))
         with self.assertRaises(ValueError):
             list(plan("0"))
@@ -103,6 +108,24 @@ class StabilityTests(unittest.TestCase):
         self.assertEqual(distribution([5000, 2000, 1000, 4000, 3000]), "3.00 / 5.00 / 5.00")
         self.assertEqual(distribution(list(range(20000, 0, -1000))), "10.00 / 19.00 / 20.00")
 
+    def test_policy_pairs_are_per_backend(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            for cell in plan("1"):
+                folder = root / artifact(cell)
+                folder.mkdir()
+                row = self.sample(cell)
+                if cell["scenario"] == "multi":
+                    row["first_ms"] = 71000
+                if cell["scenario"] == "multi-scoped" and cell["backend"] == "pvc":
+                    row["transport"]["policy"]["after"]["target"] = 0
+                (folder / "result.json").write_text(json.dumps(row))
+            output, ok = report(root, "1")
+            self.assertFalse(ok)
+            self.assertIn("| pvc | 120 s default | 0/1 |", output)
+            self.assertIn("| secret | 120 s default | 1/1 | 1 | 119 | 1 | 1 |", output)
+            self.assertIn("| secret | 5 s scoped | 1/1 | 1 | 4 | 1 | 0 |", output)
+
     def test_summary_requires_matching_pairs(self):
         with tempfile.TemporaryDirectory() as path:
             root = Path(path)
@@ -115,7 +138,7 @@ class StabilityTests(unittest.TestCase):
                 (folder / "result.json").write_text(json.dumps(row))
             output, ok = report(root, "5")
             self.assertTrue(ok)
-            self.assertIn("Verified 36/36", output)
+            self.assertIn("Verified 46/46", output)
             self.assertIn("| 5 | multi | secret | 0.21 | 0.10 | 1 | 0.70 | 0.90 |", output)
             self.assertIn("1.00 / 90.00 / 90.00", output)
             self.assertFalse(report(root, "1")[1])

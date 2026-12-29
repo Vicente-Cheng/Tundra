@@ -1,6 +1,7 @@
 """E58. Compare state_dir and state_secret on the same disposable QEMU topology."""
 
 import copy
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import time
 import yaml
 
 import backend
+import mitigation
 import reconnect
 import trials
 
@@ -259,16 +261,18 @@ def main(result):
         isolate(primary, result)
     else:
         target = primary
-        if CASE == "multi":
+        if CASE in mitigation.CASES:
             target = Share(OTHER)
             require(primary.address != target.address, "duplicate Service")
             primary.probe("busy")
         result["stage"] = "replacement"
         if CASE in reconnect.CASES:
             trace = {}
+            policy = nullcontext()
             if target is not primary:
                 primary.checkpoint(0)
-            with reconnect.observe(target, trace):
+                policy = mitigation.compare(CASE, target.address, primary.address, trace)
+            with policy, reconnect.observe(target, trace):
                 replace(target, result, trace)
             result["stage"] = "transport verification"
             if target is not primary:
@@ -287,6 +291,8 @@ def main(result):
     if CASE in reconnect.CASES:
         result["stage"] = "transport verification"
         print("E60 timing", reconnect.analyze(result["transport"], result["first_ms"]))
+        if CASE in mitigation.CASES:
+            mitigation.verify(CASE, result["transport"])
     result["stage"] = "complete"
 
 
