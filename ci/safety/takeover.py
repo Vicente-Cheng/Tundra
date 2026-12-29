@@ -1,5 +1,6 @@
 """E51 and E53 through E55. Run Standard HA decisions against the disposable QEMU lab."""
 
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -17,6 +18,7 @@ import partition
 from provider import call, publish
 import qemu
 import stability
+import supervised
 from standard import GATE, POD, RUN, operation, target
 
 
@@ -100,6 +102,16 @@ def exercise(t, export, control, original, probe):
     work = Path(os.environ["TUNDRA_LAB"])
     directory = work / "e51"
     directory.mkdir(mode=0o700)
+    enabled = os.environ.get("TUNDRA_SUPERVISED") == "true"
+    if enabled:
+        require(driver and driver.fast, "E57 requires fast detection")
+        driver.experiment = experiment = "E57"
+    with supervised.running(directory, driver) if enabled else nullcontext() as site:
+        return transfer(t, export, control, original, probe, directory, experiment, site)
+
+
+def transfer(t, export, control, original, probe, directory, experiment, site):
+    driver, work = export.driver, directory.parent
     attempt, run_id = str(uuid.uuid4()), str(uuid.uuid4())
     standby(t, export, run_id)
     accelerated = driver and driver.fast
@@ -125,11 +137,14 @@ def exercise(t, export, control, original, probe):
         enrollment["JournalUID"] = driver.uid
     if accelerated:
         detected = fast.inject_loss(t, driver, directory, op)
-    publish(directory, enrollment)
-    call("enroll", op)
-    if driver:
-        driver.enrolled()
-    call("fence", fence)
+    if site:
+        status = site.authorize(enrollment, identity)
+    else:
+        publish(directory, enrollment)
+        call("enroll", op)
+        if driver:
+            driver.enrolled()
+        call("fence", fence)
     start, exited, detached = json.loads((directory / "cut.json").read_text())
     require(start <= exited <= detached, "invalid power cut chronology")
     timing = {"power cut": 0}
@@ -141,7 +156,8 @@ def exercise(t, export, control, original, probe):
     if accelerated:
         mark("disk locks released", start, detached)
         mark("heartbeat expired", start, detected)
-        status = call("observe", op)
+        if not site:
+            status = call("observe", op)
         mark("fence proof verified")
         fast.retire(t, op, status["Proof"], mark)
     else:
@@ -152,9 +168,65 @@ def exercise(t, export, control, original, probe):
     fenced.guard(t, export, pins)
     for node in fenced.CLIENTS:
         require(fenced.remote(t, node, read=pair) == plans[node], f"{node} changed plan")
+    view = dict(identity, AdmissionClosed=True, BackendGone=True, ClientsPrepared=True)
+    if site:
+        granted = site.transfer(t, view, plans, mark)
+
+        def advance(phase):
+            site.observe(view, phase)
+            mark(phase)
+    else:
+        granted, advance = manual_transfer(t, driver, view, plans, run_id, expires, experiment, mark)
+    attaching = int((directory / "attaching").read_text())
+    mark("attaching", start, attaching)
+    for label in ("attached", "gate requested", "Pod Ready"):
+        mark(label, start, int((directory / label).read_text()))
+    export.refresh("server-b")
+    wait(lambda: partition.only_backend(export, export.binding, "server-b"))
+    pod, live = target(op, run_id, True)
+    if accelerated:
+        fast.assign(driver, pod)
+    view["Start"] = {"Writer": op["Successor"], "StartRef": granted["StartRef"], "RunID": run_id,
+                     "ProofRef": granted["ProofRef"], "PlanDigest": identity["PlanDigest"],
+                     "SpecDigest": live, "Serving": True}
+    advance("VerifyService")
+    fenced.verify(t, export, pod, attempt, start, detached, attaching, mark, timing)
+    probe("busy")
+    partition.marker(t)
+    require(fenced.pin(export) == pins, "storage changed")
+    require(partition.only_backend(export, export.binding, "server-b"), "successor changed")
+    qemu.check_receipts(t, op, plans)
+    for node in fenced.CLIENTS:
+        fenced.remote(t, node, read=(export.address, export.binding.pod))
+        print(f"{experiment} {node} verified both live ClusterIP transports to B")
+    require(fenced.remote(t, "client-c", read=other) == untouched, "control transport changed")
+    view["Start"].update(Grace=grace_summary(t, t.k("logs", POD, "-c", "arcticwolf")),
+                         RoutesVerified=True, PostGraceIO=True)
+    advance("Available")
+    if site:
+        site.finish()
+    if driver:
+        driver.finish(run_id)
+        mark("Ready")
+    require(t.identity(export.uid) == original, "client or storage changed")
+    if site:
+        return (f"E57 resumed after supervisor loss without replay. First verified I/O at "
+                f"{timing['first verified I/O']:.1f} ms and Ready at {timing['Ready']:.1f} ms after power loss.")
+    if driver:
+        summary = latency.summary(experiment, timing, driver.decisions)
+        if accelerated:
+            timing["API partition detected"] = partition_ms
+            stability.record("lock checks", ms=timing, grace=view["Start"]["Grace"])
+        return summary
+    return (f"{experiment} first verified I/O {timing['first verified I/O']:.1f} ms after power loss, "
+            f"{timing['first verified I/O'] - timing['fenced']:.1f} ms after fencing, "
+            f"grace confirmed at {timing['grace confirmed']:.1f} ms after power loss")
+
+
+def manual_transfer(t, driver, view, plans, run_id, expires, experiment, mark):
+    op, digest = view["Operation"], view["SpecDigest"]
     # The manager consumes one versioned observation per decision.
     version = call("checkpoint", {})["Version"]
-    view = dict(identity, AdmissionClosed=True, BackendGone=True, ClientsPrepared=True)
 
     def advance(phase, intent=""):
         nonlocal version
@@ -211,42 +283,4 @@ def exercise(t, export, control, original, probe):
         version = call("elect", {"Version": version})["Version"]
         call("admit-standard", dict(admission, Version=version), reject=True)
         print(f"E51 term {version['Term']} observing the original run after leadership change")
-    attaching = int((directory / "attaching").read_text())
-    mark("attaching", start, attaching)
-    for label in ("attached", "gate requested", "Pod Ready"):
-        mark(label, start, int((directory / label).read_text()))
-    export.refresh("server-b")
-    wait(lambda: partition.only_backend(export, export.binding, "server-b"))
-    pod, live = target(op, run_id, True)
-    if accelerated:
-        fast.assign(driver, pod)
-    view["Start"] = {"Writer": op["Successor"], "StartRef": granted["StartRef"], "RunID": run_id,
-                     "ProofRef": granted["ProofRef"], "PlanDigest": identity["PlanDigest"],
-                     "SpecDigest": live, "Serving": True}
-    advance("VerifyService")
-    fenced.verify(t, export, pod, attempt, start, detached, attaching, mark, timing)
-    probe("busy")
-    partition.marker(t)
-    require(fenced.pin(export) == pins, "storage changed")
-    require(partition.only_backend(export, export.binding, "server-b"), "successor changed")
-    qemu.check_receipts(t, op, plans)
-    for node in fenced.CLIENTS:
-        fenced.remote(t, node, read=(export.address, export.binding.pod))
-        print(f"{experiment} {node} verified both live ClusterIP transports to B")
-    require(fenced.remote(t, "client-c", read=other) == untouched, "control transport changed")
-    view["Start"].update(Grace=grace_summary(t, t.k("logs", POD, "-c", "arcticwolf")),
-                         RoutesVerified=True, PostGraceIO=True)
-    advance("Available")
-    if driver:
-        driver.finish(run_id)
-        mark("Ready")
-    require(t.identity(export.uid) == original, "client or storage changed")
-    if driver:
-        summary = latency.summary(experiment, timing, driver.decisions)
-        if accelerated:
-            timing["API partition detected"] = partition_ms
-            stability.record("lock checks", ms=timing, grace=view["Start"]["Grace"])
-        return summary
-    return (f"{experiment} first verified I/O {timing['first verified I/O']:.1f} ms after power loss, "
-            f"{timing['first verified I/O'] - timing['fenced']:.1f} ms after fencing, "
-            f"grace confirmed at {timing['grace confirmed']:.1f} ms after power loss")
+    return granted, advance

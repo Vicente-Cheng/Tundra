@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import sys
 
-from fixture import require
+from fixture import require, wait
 import qemu
 import standard
 
@@ -25,7 +25,18 @@ def execute(action, request):
     result = results[action]
     # Only attest after the existing QEMU checks have verified both actual
     # image locks, pinned instance identity and action-specific conditions.
+    supervised = os.environ.get("TUNDRA_SUPERVISED") == "true"
+    directory = Path(os.environ["TUNDRA_LAB"]) / "e51"
+    parent = os.getppid()
+    if supervised and action in ("cut", "reset", "start"):
+        with (directory / "effects").open("a") as out:
+            print(action, file=out)
     standard.hardware(action, op)
+    if supervised and action == "reset":
+        # Simulate a lost reply after both kernels have committed the batch.
+        (directory / "reset-waiting").touch(exist_ok=False)
+        wait(lambda: os.getppid() != parent, timeout=30, interval=0.1)
+        sys.exit(1)
     isolated = action != "owner"
     print(f"External adapter verified {action} epoch {request['Epoch']}", file=sys.stderr)
     return dict(Protocol=request["Protocol"], Action=action, Challenge=request["Challenge"], Epoch=request["Epoch"],
