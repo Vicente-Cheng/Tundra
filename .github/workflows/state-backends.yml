@@ -2,6 +2,12 @@ name: ArcticWolf state backends
 
 on:
   workflow_dispatch:
+    inputs:
+      trials:
+        description: Trials per backend for kill, planned and multi (1 runs only E58)
+        type: choice
+        default: '5'
+        options: ['1', '5', '10', '20']
   pull_request:
     paths:
       - .github/workflows/state-backends.yml
@@ -20,12 +26,16 @@ on:
 permissions:
   contents: read
 
+env:
+  STATE_TRIALS: ${{ inputs.trials || '5' }}
+
 jobs:
   inputs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       image: ${{ steps.resolve.outputs.image }}
+      matrix: ${{ steps.resolve.outputs.matrix }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -33,6 +43,7 @@ jobs:
       - run: python3 -B -m unittest discover -s ci/state
       - id: resolve
         run: |
+          echo "matrix=$(python3 -B ci/state/trials.py matrix)" >> "$GITHUB_OUTPUT"
           image=$(ci/exporter-image.sh)
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "ArcticWolf $image" >> "$GITHUB_STEP_SUMMARY"
@@ -41,21 +52,22 @@ jobs:
     needs: inputs
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    name: E58 / ${{ matrix.scenario }} / ${{ matrix.backend }}
+    name: State / ${{ matrix.trial }} / ${{ matrix.scenario }} / ${{ matrix.backend }}
     strategy:
       fail-fast: false
       matrix:
-        scenario: [delete, kill, planned, power, partition, multi]
-        backend: [pvc, secret]
+        include: ${{ fromJSON(needs.inputs.outputs.matrix) }}
     env:
       KUBECONFIG: ${{ github.workspace }}/bin/kubeconfig
       TUNDRA_EXPORTER_IMAGE: ${{ needs.inputs.outputs.image }}
+      STATE_TRIAL: ${{ matrix.trial }}
       BACKEND: ${{ matrix.backend }}
       SCENARIO: ${{ matrix.scenario }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - run: python3 -B ci/state/trials.py setup
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: e8980c4f0cf7db9f13eed7ef3defbf3fba055faf
@@ -82,7 +94,7 @@ jobs:
         if: always() && hashFiles('bin/result.json') != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: state-${{ github.run_attempt }}-${{ matrix.scenario }}-${{ matrix.backend }}
+          name: state-${{ github.run_attempt }}-${{ matrix.trial }}-${{ matrix.scenario }}-${{ matrix.backend }}
           path: bin/result.json
           retention-days: 14
           if-no-files-found: error
