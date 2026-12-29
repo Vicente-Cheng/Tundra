@@ -16,6 +16,7 @@ from fixture import LAB, OTHER, require, wait
 import partition
 from provider import call, publish
 import qemu
+import stability
 from standard import GATE, POD, RUN, operation, target
 
 
@@ -103,7 +104,9 @@ def exercise(t, export, control, original, probe):
     standby(t, export, run_id)
     accelerated = driver and driver.fast
     if accelerated:
-        fast.partition_check(t, driver, probe, work)
+        stability.record("partition")
+        partition_ms = fast.partition_check(t, driver, probe, work)
+        stability.record("takeover", same_writer=True)
     old, pins, pair, plans, uid = fenced.inspect_source(t, export)
     other = (control.address, control.binding.pod)
     untouched = fenced.remote(t, "client-c", read=other)
@@ -239,7 +242,11 @@ def exercise(t, export, control, original, probe):
         mark("Ready")
     require(t.identity(export.uid) == original, "client or storage changed")
     if driver:
-        return latency.summary(experiment, timing, driver.decisions)
+        summary = latency.summary(experiment, timing, driver.decisions)
+        if accelerated:
+            timing["API partition detected"] = partition_ms
+            stability.record("lock checks", ms=timing, grace=view["Start"]["Grace"])
+        return summary
     return (f"{experiment} first verified I/O {timing['first verified I/O']:.1f} ms after power loss, "
             f"{timing['first verified I/O'] - timing['fenced']:.1f} ms after fencing, "
             f"grace confirmed at {timing['grace confirmed']:.1f} ms after power loss")
