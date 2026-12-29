@@ -765,6 +765,39 @@ cannot establish a production latency bound or qualify a new default.
 Run `python3 -B -m unittest discover -s ci/state` to check the matrix
 and evidence rules locally.
 
+### Multi-Service I/O stalls
+
+E60 adds passive diagnostics to the E59 `multi` and `delete` trials.
+Both replace one exporter on A. The single-Service control runs once
+per backend and uses different storage from the second Service. In
+`multi`, the first Service stays up and its holder records the largest
+gap between verified I/O samples while the second recovers. The lab
+uses NFS CSI without Tundra's conntrack agent. E60 leaves timeout
+settings and existing flows unchanged.
+
+Read the [reconnect timeline](../ci/state/reconnect.py) from the delete
+request on C's monotonic clock. The per-trial JSON includes the original
+and replacement Pod identities, sampled transitions and matched SYNs.
+
+- Poll the target EndpointSlice and IPv4 TCP 2049 conntrack entries on C
+  with 400 ms and 200 ms pauses respectively. Timestamps are observations
+  after each read. A transition can be missed. Endpoint readiness alone
+  cannot establish when kube-proxy installed the new rules.
+- Capture outbound NFS SYN headers on A's TAP. Match the original Service
+  and reserved port before NAT, then the observed reply tuple on the wire.
+  Count retries to the old Pod after the successor endpoint was observed
+  and before the first verified I/O. Report the first new SYN and the
+  first observed established mapping separately. Reject reused Pod IPs,
+  incomplete traces and missing successor SYNs. No packet files are saved.
+- Compare peak fsync with WRITE transmissions beyond the operation count,
+  major timeouts and cumulative RPC queue and round-trip time from the
+  holder's mountstats. These deltas span both checkpoints. TCP SYN retries
+  do not necessarily increment RPC retransmissions.
+
+Look for late old-Pod SYNs during long gaps, then compare the first
+new SYN with recovered I/O. This test measures correlation. To evaluate
+mitigation, repeat with an explicit scoped policy and matched controls.
+
 ### Standard HA takeover
 
 [Callback safety](../.github/workflows/callback-safety.yml) runs E51 on
