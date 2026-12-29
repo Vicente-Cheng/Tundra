@@ -68,6 +68,39 @@ provider owns the initial writer, the successor and their termination.
 Without enrollment, expect `Ready=False` with reason `HAProviderPending`.
 Disabling the switch or losing readiness cannot fence a running writer.
 
+### Fast failure detection
+
+For a **new** Standard export, set `spec.fastFailureDetection: true` only
+if the trusted provider supports writer heartbeats. It defaults to false
+and cannot be changed in place. Upgrade the CRD and controller first.
+
+1. The provider creates a separate `coordination.k8s.io/v1` Lease named
+   `tundra-ha-<export UID>` in the release namespace. Use the writer Pod
+   UID as `spec.holderIdentity` and set `spec.leaseDurationSeconds: 7`.
+2. Renew `spec.renewTime` every three seconds from the writer's node
+   while the enrolled process is healthy. Keep clocks synchronized.
+   Restrict renewals to this Lease and check its UID and holder on every
+   write. Do not give the exporter access to the manager's credentials.
+3. The controller pins the first fresh Lease UID in `status.ha.leaseUID`.
+   It checks the Lease directly during serving reconciles, normally every
+   three seconds. Under normal API conditions, expect detection roughly
+   7–10 seconds **after the last renewal**. A missing or changed Lease,
+   wrong holder, invalid duration or future renewal blocks publication.
+4. On expiry the controller clears `status.endpoint` and sets
+   `Ready=False` with reason `HAHeartbeatExpired`. An API partition can
+   produce the same signal as a crash. Existing mounts may still write.
+   The provider must independently check the writer before enrollment.
+   A fresh renewal can restore readiness while the same writer is serving.
+5. Keep the same Lease through a fenced transfer. Only after exclusive
+   admission, switch the holder to the successor with a conditional update,
+   discard the previous renewal and require a new heartbeat. The provider
+   must still publish a fresh serving assertion for the admitted run.
+
+Expiry alone never requests resets, removes a Pod or grants access to
+storage. The controller does not modify the Service selector on expiry.
+The [E55 lab](testing.md#fast-failure-detection) supplies the heartbeat
+writer and infrastructure actions. The Helm chart installs neither.
+
 ### Provider journal
 
 The provider creates a ConfigMap named `tundra-ha-<export UID>` in the
