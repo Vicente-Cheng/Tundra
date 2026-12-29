@@ -98,8 +98,43 @@ and cannot be changed in place. Upgrade the CRD and controller first.
 
 Expiry alone never requests resets, removes a Pod or grants access to
 storage. The controller does not modify the Service selector on expiry.
-The [E55 lab](testing.md#fast-failure-detection) supplies the heartbeat
-writer and infrastructure actions. The Helm chart installs neither.
+
+#### Tundra heartbeat sidecar
+
+The Tundra controller image also runs as a native Kubernetes sidecar
+with `--heartbeat`. Use nodes that support restartable init containers
+(stable in Kubernetes 1.33). The [E55 lab](testing.md#fast-failure-detection) uses
+the [Pod spec fragment](../examples/standard-ha/heartbeat.yaml) for both
+writers. The provider constructs these Pods and owns the Lease lifecycle.
+The Helm chart does not create writer Pods or grant sidecar permissions.
+
+1. Create the Lease before constructing either Pod. Keep it unassigned
+   until a writer is admitted. Record the Lease UID from the API response.
+2. Create a dedicated ServiceAccount for this export in the writer
+   namespace. Bind it to a Role in the release namespace with only
+   `patch` on `coordination.k8s.io` resource `leases` and
+   `resourceNames: ["tundra-ha-<export UID>"]`. Restrict who can use the
+   account or modify Pods. This Role limits which Lease can be patched.
+   Kubernetes RBAC cannot restrict individual fields within it.
+3. Substitute `HEARTBEAT_ACCOUNT`, `TUNDRA_IMAGE`, `LEASE_NAMESPACE`,
+   `EXPORT_UID` and `LEASE_UID` in the fragment. Use the same immutable
+   image as the controller. Append its volume and restartable init
+   container to the provider's Pod spec after the routing delay. Include
+   them in the approved workload digest. Keep the writer's restart policy
+   at `Never` and disable automatic token mounts. Only the sidecar mounts
+   the projected API token and CA. It has no access to the export volumes
+   or handle key through its volume mounts.
+4. Assign the admitted Pod UID as the holder and clear any previous
+   renewal atomically. Wait for a fresh renewal before publication. The
+   sidecar reads its own UID from the Downward API and checks the Lease
+   UID, holder and duration in one JSON Patch that writes only
+   `spec.renewTime`. It never creates a Lease or takes over ownership.
+
+The sidecar checks local TCP listeners on `127.0.0.1:2049` and
+`127.0.0.1:4045` every three seconds. Each attempt, including the API
+request, has a two-second deadline. Failed attempts retry on the next
+tick. TCP connectivity alone cannot establish data integrity or lock
+recovery. The provider must continue to verify the writer and storage.
 
 ### Provider journal
 
