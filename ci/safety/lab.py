@@ -113,7 +113,7 @@ def multiple(policy, primary):
         run("sudo", "sysctl", "-w", f"{key}={previous}")
 
 
-def recover(policy, export, scenario, control=None, tracked=False):
+def recover(policy, export, scenario, control=None, tracked=()):
     k, address = export.k, export.address
 
     def holder(script):
@@ -131,7 +131,7 @@ def recover(policy, export, scenario, control=None, tracked=False):
     probe("busy")
     original = identity(export.uid)
     holder("touch /tmp/trace-heartbeats /tmp/checkpoint-0; until test -s /tmp/heartbeat-0.json; do sleep 1; done")
-    monitor = managed.observe(transfer, export, control) if tracked else nullcontext()
+    monitor = managed.observe(transfer, export, control, tracked, probe) if tracked else nullcontext()
     if scenario == "restart":
         pod, = export.get("pods", "-l", f"storage.polr.io/export-uid={export.uid}")["items"]
         run(*k, "delete", "pod/" + pod["metadata"]["name"])
@@ -195,23 +195,23 @@ def main(scenario):
     isolated = ("controller", "standard", "ordinary", "provider", "loss",
                 *fenced.PORTS, *faults.SCENARIOS, *partition.SCENARIOS)
     require(scenario in ("multi", "planned", "restart", "reset", *isolated), "unknown scenario")
-    tracked = os.environ.get("TUNDRA_TRACK_RECONNECTS") == "true"
-    require(not tracked or scenario in ("planned", "controller"), "invalid E62 scenario")
+    tracked = managed.clients(transfer, os.environ.get("TUNDRA_TRACK_RECONNECTS", ""))
+    require(not tracked or scenario in ("planned", "controller"), "invalid reconnect scenario")
     policy = Agent(scenario == "multi")
     driver = ControllerLab() if scenario == "controller" else None
     try:
         if tracked:
-            managed.expect()
+            managed.expect(tracked)
         primary = Export(LAB, driver=driver)
         if tracked:
-            managed.expect(primary)
+            managed.expect(tracked, primary)
         if scenario == "multi":
             multiple(policy, primary)
         elif tracked or scenario in isolated:
             with fenced.isolated_export() as control:
                 recover(policy, primary, scenario, control, tracked)
             if tracked:
-                managed.expect(primary)
+                managed.expect(tracked, primary)
             if scenario in reset_control.CASES:
                 mode = "no reset" if scenario == "loss" else "NFS-only reset"
                 result = (f"{reset_control.CASES[scenario]} negative control ({mode}): lost exclusion. "
@@ -238,8 +238,9 @@ def main(scenario):
             recover(policy, primary, scenario)
         primary.delete()
         if tracked:
-            managed.expect()
-            summary("E62 verified discovery, reconnects to B, control socket isolation and both Service removals")
+            managed.expect(tracked)
+            nodes = ", ".join(client.node for client in tracked)
+            summary(f"{nodes} verified discovery, reconnects to B, control socket isolation and both Service removals")
         policy.expect([], None)
     finally:
         if driver:
