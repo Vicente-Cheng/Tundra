@@ -24,7 +24,7 @@ def standby(t, export, run_id):
     # The ordinary Deployment cannot tolerate B's taint or bypass the gate.
     t.k("taint", "node", "server-b", GATE + "=only:NoSchedule")
     if export.driver:
-        export.create(writer(export.uid, POD, "server-b", run_id))
+        export.create(writer(export.uid, POD, "server-b", run_id, export.driver.lease_uid))
         return
     template = export.get(export.server)["spec"]["template"]
     spec = template["spec"]
@@ -215,6 +215,8 @@ def exercise(t, export, control, original, probe):
     export.refresh("server-b")
     wait(lambda: partition.only_backend(export, export.binding, "server-b"))
     pod, live = target(op, run_id, True)
+    if accelerated:
+        fast.assign(driver, pod)
     view["Start"] = {"Writer": op["Successor"], "StartRef": granted["StartRef"], "RunID": run_id,
                      "ProofRef": granted["ProofRef"], "PlanDigest": identity["PlanDigest"],
                      "SpecDigest": live, "Serving": True}

@@ -39,7 +39,14 @@ def target(op, run_id, running):
     pod = qemu.get("pod/" + POD)
     spec = pod["spec"]
     server, = spec["containers"]
-    init, = spec["initContainers"]
+    init, *sidecars = spec["initContainers"]
+    if os.environ.get("TUNDRA_MANAGER_MODE") == "fast":
+        heartbeat, = sidecars
+        require(heartbeat["name"] == "heartbeat" and heartbeat["restartPolicy"] == "Always"
+                and heartbeat["image"] == os.environ["TUNDRA_SIDECAR_IMAGE"]
+                and heartbeat["args"] == ["--heartbeat"], "unexpected heartbeat sidecar")
+    else:
+        require(not sidecars, "unexpected sidecar")
     image = os.environ["TUNDRA_EXPORTER_IMAGE"]
     if server["image"] != image or init["image"] != image:
         raise qemu.UnsupportedImage("E51 rejected exporter image substitution")
