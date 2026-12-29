@@ -3,19 +3,20 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import os
-from pathlib import Path
 import re
 import subprocess
 import tempfile
 from threading import Event
 import time
 
-CASES = ("delete", "multi")
+import mitigation
+
+CASES = ("delete", *mitigation.CASES)
 TUPLE = re.compile(r"src=([\d.]+) dst=([\d.]+) sport=(\d+) dport=(\d+)")
 SYN = re.compile(r"^(\d+\.\d+) IP ([\d.]+)\.(\d+) > ([\d.]+)\.2049: Flags \[S[EW]*\]")
 
 
-def mappings(rows, service):
+def mappings(rows, service, pending=None):
     # Match the reserved port before NAT. MASQUERADE can rewrite the source
     # address and port observed on A's TAP. B uses its own Service mapping.
     result = []
@@ -25,7 +26,10 @@ def mappings(rows, service):
             continue
         (_, dst, sport, port), (pod, client, reply, translated) = pairs
         if dst == service and port == reply == "2049" and 0 < int(sport) < 1024:
-            result.append([line.split()[3], int(sport), pod, client, int(translated)])
+            fields = line.split()
+            if pending is not None and fields[3] == "SYN_SENT":
+                pending[pod] = max(pending.get(pod, 0), int(fields[2]))
+            result.append([fields[3], int(sport), pod, client, int(translated)])
     return sorted(result)
 
 
@@ -66,11 +70,12 @@ def observe(share, trace):
         rows = subprocess.check_output(
             ["sudo", "-n", "conntrack", "-L", "-f", "ipv4", "-p", "tcp", "-d", share.address, "--dport", "2049"],
             text=True, timeout=5, stderr=subprocess.DEVNULL)
-        return mappings(rows, share.address)
+        return mappings(rows, share.address, trace["pending_s"])
 
     stop = Event()
     trace["service"] = share.address
-    trace["syn_sent_s"] = int(Path("/proc/sys/net/netfilter/nf_conntrack_tcp_timeout_syn_sent").read_text())
+    trace["pending_s"] = {}
+    trace["syn_sent_s"] = int(mitigation.DEFAULT.read_text())
     # Keep only text summaries of outbound SYNs. No payload or packet file.
     cmd = ["sudo", "-n", "tcpdump", "-i", "tundra2", "-nn", "-tt", "-l", "-s", "96",
            "tcp dst port 2049 and tcp[13] & 18 = 2"]
