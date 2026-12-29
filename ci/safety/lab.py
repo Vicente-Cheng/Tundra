@@ -10,6 +10,7 @@ import time
 from fixture import Export, LAB, OTHER, require, rpc_port, run, wait
 from agent import Agent
 from controller_ha import ControllerLab
+import exec_ready
 import fenced
 import faults
 import managed
@@ -149,6 +150,8 @@ def recover(policy, export, scenario, control=None, tracked=False):
         return
     elif scenario in partition.SCENARIOS:
         summary(partition.exercise(transfer, export, control, scenario, probe))
+        if scenario == "heal":
+            exec_ready.after_heal(transfer, export)
         node = "server-a" if scenario == "heal" else "server-b"
     elif scenario in faults.SCENARIOS:
         times = faults.transfer(transfer, export, control, scenario)
