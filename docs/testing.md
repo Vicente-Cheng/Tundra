@@ -742,11 +742,12 @@ isolates storage nor prevents a disconnected writer from serving file I/O.
 ### State backend stability matrix
 
 E59 extends [E58](#arcticwolf-state-backend-comparison) in the same
-workflow. Trial 1 covers all six scenarios. Subsequent trials repeat
-SIGKILL, planned A-to-B transfer and the second Service restart. Each
-job uses a new lab. The default five trials give 36 jobs including the
-six single-run controls. Manual dispatch accepts 1 (E58 only), 5, 10
-or 20 trials per backend for the repeated scenarios.
+workflow. Trial 1 covers all six original scenarios plus the E61 scoped
+variant. Subsequent trials repeat SIGKILL, planned A-to-B transfer and
+both second Service restart variants. Each job uses a new lab. The
+default five trials give 46 jobs including the six single-run controls.
+Manual dispatch accepts 1, 5, 10 or 20 trials per backend for the
+repeated scenarios.
 
 The [summary](../ci/state/summary.py) counts verified jobs separately
 from complete pairs. A pair requires one PVC and one Secret result with
@@ -795,8 +796,36 @@ and replacement Pod identities, sampled transitions and matched SYNs.
   do not necessarily increment RPC retransmissions.
 
 Look for late old-Pod SYNs during long gaps, then compare the first
-new SYN with recovered I/O. This test measures correlation. To evaluate
-mitigation, repeat with an explicit scoped policy and matched controls.
+new SYN with recovered I/O. This test measures correlation.
+
+### Multi-Service scoped conntrack mitigation
+
+E61 pairs each E60 `multi` baseline with a fresh `multi-scoped` lab using
+the same state backend, trial number, image digest, revision, run and
+attempt. The first Service remains active in both labs. Both exports
+must retain their mounts and pass flock and fcntl checks, including
+acquisition after release. The replacement must also pass grace checks.
+
+- In an isolated network namespace, [check the helper](../ci/recovery/check_scope.py)
+  against unanswered connections. Require five seconds on the test
+  address at TCP 2049 and 120 seconds on TCP 4045 and a second address.
+- In the scoped lab, install the [existing policy](../examples/conntrack/nfs_timeout.py)
+  on C after both mounts are active, only for the second ClusterIP at
+  TCP 2049. Leave both guests alone. Require a counter increase during
+  replacement and verify removal afterwards. The baseline installs
+  no policy on C. Both arms check the original 120-second host default
+  and absence of a helper table for the untouched Service.
+- Compare only complete policy pairs within each backend. Read the
+  distribution of first verified I/O and peak fsync alongside late SYNs
+  and the maximum control gap. TTL is the largest sampled remaining
+  SYN_SENT lifetime for the old Pod. A five-second setting does not
+  bound I/O latency. Repeated SYNs and client backoff can extend a stall.
+
+The report flags inconclusive comparisons if the baseline never shows
+a stall of at least 30 seconds with a late old-Pod SYN, or if the scoped
+trials never sample a pending old-Pod mapping. The threshold is for
+triage. This standalone lab evaluates the rule, not automatic discovery
+or the [DaemonSet lifecycle](conntrack.md).
 
 ### Standard HA takeover
 
