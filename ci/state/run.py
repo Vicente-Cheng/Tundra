@@ -12,6 +12,7 @@ import time
 import yaml
 
 import backend
+import reconnect
 import trials
 
 sys.path[:0] = ["ci/safety", "lab28/ci/failover"]
@@ -154,10 +155,10 @@ def power_loss(share):
     return start, offline, (uid, boot)
 
 
-def replace(share, result):
+def replace(share, result, trace=None):
     previous = share.binding
     target = "server-b" if CASE in ("planned", "power") else "server-a"
-    share.checkpoint(0)
+    before = share.checkpoint(0)
     if CASE == "power":
         start, offline, source = power_loss(share)
     else:
@@ -198,7 +199,11 @@ def replace(share, result):
     result["grace"] = [row.split(t.GRACE, 1)[1].strip() for row in logs.splitlines() if t.GRACE in row]
     print("Grace report", result["grace"])
     result["stage"] = "I/O verification"
-    result.update(backend.recovery(share.checkpoint(1), start, offline, launch))
+    after = share.checkpoint(1)
+    result.update(backend.recovery(after, start, offline, launch))
+    if trace is not None:
+        trace.update(start_ns=start, old=[previous.uid, previous.pod], new=[share.binding.uid, share.binding.pod],
+                     write=reconnect.write_stats(before, after), fsync_ms=after["fsync"])
     print("Recovery", result)
     result["stage"] = "grace verification"
     require(t.check_grace(logs), "missing final grace")
@@ -259,13 +264,29 @@ def main(result):
             require(primary.address != target.address, "duplicate Service")
             primary.probe("busy")
         result["stage"] = "replacement"
-        replace(target, result)
+        if CASE in reconnect.CASES:
+            trace = {}
+            if target is not primary:
+                primary.checkpoint(0)
+            with reconnect.observe(target, trace):
+                replace(target, result, trace)
+            result["stage"] = "transport verification"
+            if target is not primary:
+                trace["control_gap_ms"] = primary.checkpoint(1)["gap"]
+            result["transport"] = trace
+            print("E60 trace", json.dumps(trace))
+            result["stage"] = "lock verification"
+        else:
+            replace(target, result)
         if target is not primary:
             target.finish()
             result["verified_exports"] += 1
     result["stage"] = "lock verification"
     primary.finish()
     result["verified_exports"] += 1
+    if CASE in reconnect.CASES:
+        result["stage"] = "transport verification"
+        print("E60 timing", reconnect.analyze(result["transport"], result["first_ms"]))
     result["stage"] = "complete"
 
 

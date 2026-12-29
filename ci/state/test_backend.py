@@ -9,6 +9,7 @@ from unittest.mock import patch
 import backend
 from summary import GRACE, artifact, distribution, report, validate
 from trials import identity, plan
+from test_reconnect import example
 
 IMAGE = "ghcr.io/polrstorage/arcticwolf@sha256:" + "a" * 64
 
@@ -66,7 +67,7 @@ class StabilityTests(unittest.TestCase):
     def sample(cell):
         clean = cell["scenario"] not in ("kill", "power")
         return dict(**identity(), **cell, predecessor="given back" if clean else "held", stage="complete",
-                    ready_ms=10, first_ms=1000, gap_ms=9, grace_ms=25, rejoined=True, grace=[GRACE],
+                    transport=example(), ready_ms=10, first_ms=1000, gap_ms=9, grace_ms=25, rejoined=True, grace=[GRACE],
                     grace_verified=True, verified_exports=2 if cell["scenario"] == "multi" else 1,
                     drops=1, peak_ms=12, frozen=int(cell["backend"] == "secret"))
 
@@ -115,6 +116,7 @@ class StabilityTests(unittest.TestCase):
             output, ok = report(root, "5")
             self.assertTrue(ok)
             self.assertIn("Verified 36/36", output)
+            self.assertIn("| 5 | multi | secret | 0.21 | 0.10 | 1 | 0.70 | 0.90 |", output)
             self.assertIn("1.00 / 90.00 / 90.00", output)
             self.assertFalse(report(root, "1")[1])
             missing = root / "state-1-3-kill-secret/result.json"

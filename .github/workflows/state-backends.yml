@@ -81,7 +81,7 @@ jobs:
           ci/failover/setup.sh --csi-only
       - name: Prepare lab networking and verify exclusive disk transfer
         run: |
-          sudo apt-get install -y -qq conntrack
+          sudo apt-get install -y -qq conntrack tcpdump
           for guest in 192.168.241.2 192.168.241.3; do
             ssh -i "$TUNDRA_LAB/id" -o BatchMode=yes -o StrictHostKeyChecking=yes \
               -o "UserKnownHostsFile=$TUNDRA_LAB/known_hosts" "ubuntu@$guest" \
