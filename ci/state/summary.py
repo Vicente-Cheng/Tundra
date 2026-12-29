@@ -1,4 +1,4 @@
-"""Pair E58 evidence only within one image, merge revision and workflow attempt."""
+"""Compare E58/E59 latency only across fully verified pairs in one attempt."""
 
 import json
 import math
@@ -6,58 +6,104 @@ import os
 from pathlib import Path
 
 from backend import BACKENDS, CASES
+from trials import identity, plan
+
+GRACE = "2 of 2 recorded client(s) told, 2 reclaim(s) granted, 0 refused"
+METRICS = ("ready_ms", "first_ms", "gap_ms", "grace_ms")
 
 
-def validate(row, case, mode):
-    for key, expected in (("backend", mode), ("scenario", case), ("image", os.environ["TUNDRA_EXPORTER_IMAGE"]),
-                          ("revision", os.environ["GITHUB_SHA"]), ("attempt", os.environ["GITHUB_RUN_ATTEMPT"])):
-        if row[key] != expected:
+class Incomplete(ValueError):
+    """The lab stopped before completing its evidence checks."""
+
+
+def validate(row, cell):
+    for key, expected in {**identity(), **cell}.items():
+        if type(row[key]) is not type(expected) or row[key] != expected:
             raise ValueError("foreign trial")
+    case, mode = cell["scenario"], cell["backend"]
     if row["stage"] != "complete":
-        raise ValueError("incomplete")
+        raise Incomplete(row["stage"])
+    if type(row["verified_exports"]) is not int or row["verified_exports"] != (2 if case == "multi" else 1):
+        raise ValueError("missing lock checks")
     if case == "partition":
         if row["drops"] <= 0 or row["frozen"] != int(mode == "secret"):
             raise ValueError("missing partition evidence")
-        metrics = ["peak_ms"]
+        metrics = ("peak_ms",)
     else:
         if case == "power" and row["rejoined"] is not True:
             raise ValueError("missing guest return")
         expected = "held" if case in ("power", "kill") else "given back"
         if mode == "secret" and row["predecessor"] != expected:
             raise ValueError("wrong Secret handoff")
-        metrics = ["ready_ms", "first_ms", "gap_ms", "grace_ms"]
-    if not all(math.isfinite(row[k]) and row[k] > 0 for k in metrics):
+        if row["grace_verified"] is not True or row["grace"] != [GRACE]:
+            raise ValueError("invalid reclaim evidence")
+        metrics = METRICS
+    if not all(type(row[k]) in (float, int) and math.isfinite(row[k]) and row[k] > 0 for k in metrics):
         raise ValueError("invalid measurement")
 
 
-def main():
-    lines = ["## E58 · ArcticWolf state backend comparison", "", os.environ["TUNDRA_EXPORTER_IMAGE"], "",
-             "One independent run per cell. All times are seconds. A dash means not applicable or unverified.",
-             "", "| Scenario | State | Result | Pod ready | First I/O | Gap | Grace | Frozen during partition |",
-             "| --- | --- | --- | ---: | ---: | ---: | ---: | --- |"]
-    failed = False
+def artifact(cell):
+    return f"state-{os.environ['GITHUB_RUN_ATTEMPT']}-{cell['trial']}-{cell['scenario']}-{cell['backend']}"
+
+
+def distribution(values):
+    if not values:
+        return "-"
+    ordered = sorted(values)
+    return " / ".join(f"{ordered[math.ceil(len(ordered) * p / 100) - 1] / 1000:.2f}" for p in (50, 95, 100))
+
+
+def report(root, trials):
+    cells = list(plan(trials))
+    expected = {artifact(cell) for cell in cells}
+    extra = {path.name for path in root.iterdir()} - expected if root.exists() else set()
+    if extra:
+        print("Unexpected artifacts", sorted(extra))
+    valid = {}
+    details = ["| Trial | Scenario | State | Result | Pod ready | First I/O | Gap | Grace | Frozen |",
+               "| ---: | --- | --- | --- | ---: | ---: | ---: | ---: | --- |"]
+    for cell in cells:
+        name = artifact(cell)
+        case, mode, trial = cell["scenario"], cell["backend"], cell["trial"]
+        prefix = f"| {trial} | {case} | {mode} |"
+        try:
+            row = json.loads((root / name / "result.json").read_text())
+            validate(row, cell)
+        except (OSError, ValueError, TypeError, KeyError, OverflowError) as err:
+            print(name, err)
+            reason = "missing" if isinstance(err, FileNotFoundError) else "invalid"
+            if isinstance(err, Incomplete) and str(err) in (
+                    "setup", "initial locks", "partition", "replacement", "grace observation",
+                    "I/O verification", "grace verification", "source return", "lock verification"):
+                reason = "failed at " + str(err)
+            details.append(f"{prefix} {reason} | - | - | - | - | - |")
+            continue
+        valid[case, trial, mode] = row
+        times = [f"{row[k] / 1000:.2f}" if case != "partition" else "-" for k in METRICS]
+        frozen = str(bool(row["frozen"])) if case == "partition" else "-"
+        details.append(f"{prefix} passed | " + " | ".join(times) + f" | {frozen} |")
+
+    lines = ["## ArcticWolf state backend stability", "", identity()["image"], "",
+             f"Verified {len(valid)}/{len(cells)} trials, {len(extra)} unexpected artifacts.",
+             "Times in seconds from complete pairs only (nearest-rank p50 / p95 / max).",
+             "With fewer than 20 pairs p95 is the maximum. A dash means unavailable.", "",
+             "| Scenario | State | Verified | Pairs | Pod ready | First I/O | Gap | Grace |",
+             "| --- | --- | ---: | ---: | --- | --- | --- | --- |"]
     for case in CASES:
+        planned = [c["trial"] for c in cells if c["scenario"] == case and c["backend"] == "pvc"]
+        paired = [i for i in planned if all((case, i, mode) in valid for mode in BACKENDS)]
         for mode in BACKENDS:
-            artifact = f"state-{os.environ['GITHUB_RUN_ATTEMPT']}-{case}-{mode}"
-            try:
-                row = json.loads((Path("results") / artifact / "result.json").read_text())
-                validate(row, case, mode)
-            except (OSError, ValueError, TypeError, KeyError) as err:
-                print(case, mode, err)
-                failed = True
-                lines.append(f"| {case} | {mode} | incomplete | - | - | - | - | - |")
-                continue
-            times = [f"{row[k] / 1000:.2f}" if k in row else "-"
-                     for k in ("ready_ms", "first_ms", "gap_ms", "grace_ms")]
-            frozen = str(bool(row["frozen"])) if case == "partition" else "-"
-            lines.append(f"| {case} | {mode} | passed | " + " | ".join(times) + f" | {frozen} |")
-    output = "\n".join(lines)
-    print(output)
-    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-        print(output, file=summary)
-    if failed:
-        raise SystemExit("E58 has missing or invalid results")
+            count = sum((case, i, mode) in valid for i in planned)
+            rows = [valid[case, i, mode] for i in paired] if case != "partition" else []
+            stats = [distribution([r[k] for r in rows]) for k in METRICS]
+            lines.append(f"| {case} | {mode} | {count}/{len(planned)} | {len(paired)} | " + " | ".join(stats) + " |")
+    return "\n".join(lines + ["", "### Individual trials", ""] + details), len(valid) == len(cells) and not extra
 
 
 if __name__ == "__main__":
-    main()
+    output, passed = report(Path("results"), os.environ["STATE_TRIALS"])
+    print(output)
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+        print(output, file=summary)
+    if not passed:
+        raise SystemExit("Missing, invalid or unexpected state backend trials")
