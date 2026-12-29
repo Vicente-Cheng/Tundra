@@ -104,11 +104,11 @@ jobs:
             track: 'true'
             name: E62 / managed reconnects during planned transfer
           - scenario: loss
-            name: E44 / power loss without reset
+            name: E44 / negative control / lost exclusion without reset
           - scenario: reset
             name: E44 / power loss with scoped reset
           - scenario: nfs
-            name: E45 / fenced NFS reset only
+            name: E45 / negative control / lost exclusion with NFS-only reset
           - scenario: nlm
             name: E45 / fenced NLM reset only
           - scenario: both
