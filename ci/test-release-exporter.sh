@@ -4,7 +4,7 @@ set -euo pipefail
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/ci"
-cp ci/{release-exporter.sh,arcticwolf-release} "$work/ci/"
+cp ci/{release-exporter.sh,arcticwolf-release,release-version.sh,publish-controller.sh,publish-chart.sh} "$work/ci/"
 cd "$work"
 
 reject() {
@@ -37,6 +37,14 @@ selected=$(ci/release-exporter.sh verify 2>"$work/mock.log")
 other=sha256:$(printf '%064d' 1)
 for bad in "" "$upstream:head" "$upstream@$other" "other/repo@$digest"; do
   TUNDRA_EXPORTER_IMAGE="$bad" reject ci/release-exporter.sh tested
+done
+# Stop before docker load or helm package, even on a publication retry.
+mkdir bin
+echo "example.org/controller@$other" > bin/controller-image.txt
+export GITHUB_SHA=abc GITHUB_REF=refs/tags/v0.3.0-rc3
+for script in ci/publish-controller.sh ci/publish-chart.sh; do
+  TUNDRA_EXPORTER_IMAGE="$upstream@$other" reject "$script" unused
+  grep -Fq "The NFS test image must match" "$work/out"
 done
 [[ ! -s "$log" ]]
 for bad in "" "Digest: $other" "Digest: invalid" "Digest: $digest"$'\n'"Digest: $digest"; do

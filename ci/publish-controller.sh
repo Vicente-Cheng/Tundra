@@ -15,6 +15,7 @@ case "$GITHUB_REF" in
     ;;
   refs/tags/v*)
     version=$(ci/release-version.sh)
+    ci/release-exporter.sh tested > /dev/null
     tags=("v$version")
     ;;
   *) echo "Ref is not eligible for publication: $GITHUB_REF" >&2; exit 1 ;;
