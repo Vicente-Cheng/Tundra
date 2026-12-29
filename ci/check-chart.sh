@@ -27,6 +27,7 @@ assert verbs("persistentvolumeclaims") == {"get", "list", "watch", "create"}
 assert verbs("pods") == {"get", "list", "watch"}
 pod = objects["Deployment"]["spec"]["template"]["spec"]
 manager = pod["containers"][0]
+assert not any(arg.startswith("--standard-ha-namespace") for arg in manager["args"])
 assert manager["image"] == "example.org/tundra:test"
 env = {item["name"]: item["value"] for item in manager["env"]}
 assert env["ARCTICWOLF_IMAGE"] == "example.org/arcticwolf:test"
@@ -37,6 +38,13 @@ for kind in ("Role", "ClusterRole"):
     assert binding["subjects"][0]["namespace"] == "tundra-check"
     assert binding["subjects"][0]["name"] == pod["serviceAccountName"]
 PY
+
+helm template smoke "$archive" -n tundra-check --set controller.standardHA=true \
+  --show-only templates/deployment.yaml | python3 -c '
+import sys, yaml
+args = yaml.safe_load(sys.stdin)["spec"]["template"]["spec"]["containers"][0]["args"]
+assert "--leader-elect" in args and "--standard-ha-namespace=tundra-check" in args
+'
 
 helm template smoke "$archive" --set-json 'exporter.clients=["192.0.2.7","2001:db8::/64"]' |
   python3 -c '
@@ -105,4 +113,46 @@ for role in (o for o in objects if o["kind"] == "Role"):
         {"apiGroups": ["discovery.k8s.io"], "resources": ["endpointslices"], "verbs": ["list", "watch"]},
         {"apiGroups": [""], "resources": ["pods"], "verbs": ["list"]},
     ]
+PY
+
+# The packaged chart grants a single heartbeat permission per enrolled export.
+uid1=11111111-2222-3333-4444-555555555555
+uid2=22222222-2222-3333-4444-555555555555
+export1="{\"namespace\":\"one\",\"exportUID\":\"$uid1\"}"
+export2="{\"namespace\":\"two\",\"exportUID\":\"$uid2\"}"
+reject_heartbeat() {
+  if helm template smoke "$archive" -n tundra-check --set "controller.standardHA=$1" \
+    --set-json "heartbeat.exports=$2" >/dev/null 2>&1; then
+    echo "Accepted unsafe heartbeat configuration $2" >&2
+    exit 1
+  fi
+}
+reject_heartbeat false "[$export1]"
+reject_heartbeat true "[$export1,$export1]"
+reject_heartbeat true "[${export1/one/Bad_Name}]"
+reject_heartbeat true '[{"namespace":"one","exportUID":"*"}]'
+reject_heartbeat true '[{}]'
+helm template smoke "$archive" -n tundra-check --set controller.standardHA=true \
+  --set-string controller.image=example.org/tundra:test --set controller.imagePullPolicy=Never \
+  --set-json "heartbeat.exports=[$export1,$export2]" --show-only templates/heartbeat.yaml > bin/heartbeat.yaml
+kubeconform -strict -summary -kubernetes-version 1.37.0 bin/heartbeat.yaml
+python3 - "$uid1" "$uid2" <<'PY'
+import sys, yaml
+with open("bin/rendered.yaml") as f:
+    assert not any(o["metadata"]["name"].startswith("tundra-heartbeat-") for o in yaml.safe_load_all(f) if o)
+with open("bin/heartbeat.yaml") as f:
+    objects = [o for o in yaml.safe_load_all(f) if o]
+assert len(objects) == 8
+for namespace, uid in zip(("one", "two"), sys.argv[1:]):
+    name = "tundra-heartbeat-" + uid
+    resources = {obj["kind"]: obj for obj in objects if obj["metadata"]["name"] == name}
+    for kind, obj in resources.items():
+        assert obj["metadata"]["namespace"] == (namespace if kind == "ServiceAccount" else "tundra-check")
+    assert resources["ServiceAccount"]["automountServiceAccountToken"] is False
+    assert resources["Role"]["rules"] == [{"apiGroups": ["coordination.k8s.io"], "resources": ["leases"],
+        "verbs": ["patch"], "resourceNames": ["tundra-ha-" + uid]}]
+    assert resources["RoleBinding"]["roleRef"] == {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": name}
+    assert resources["RoleBinding"]["subjects"] == [{"kind": "ServiceAccount", "name": name, "namespace": namespace}]
+    assert resources["ConfigMap"]["data"] == {"exportUID": uid, "writerNamespace": namespace,
+        "image": "example.org/tundra:test", "imagePullPolicy": "Never"}
 PY

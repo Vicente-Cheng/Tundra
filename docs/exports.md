@@ -1,5 +1,8 @@
 # Configure and troubleshoot exports
 
+This guide covers the default Deployment-managed mode. For provider-managed
+writers, see [Standard HA](standard-ha.md#controller-integration).
+
 ## Source and access policies
 
 - You cannot change `spec.source.persistentVolumeClaim.claimName` or

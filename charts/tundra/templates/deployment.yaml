@@ -26,6 +26,9 @@ spec:
           imagePullPolicy: {{ .Values.controller.imagePullPolicy }}
           args:
             - --leader-elect
+            {{- if eq .Values.controller.standardHA true }}
+            - --standard-ha-namespace={{ .Release.Namespace }}
+            {{- end }}
             - --health-probe-bind-address=:8081
           env:
             - name: ARCTICWOLF_IMAGE

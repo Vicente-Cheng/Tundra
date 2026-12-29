@@ -1,0 +1,131 @@
+name: ArcticWolf state backends
+
+on:
+  workflow_dispatch:
+    inputs:
+      trials:
+        description: Trials per backend for kill, planned, multi and multi-scoped
+        type: choice
+        default: '5'
+        options: ['1', '5', '10', '20']
+  pull_request:
+    paths:
+      - .github/workflows/state-backends.yml
+      - ci/state/**
+      - ci/nlm/*.yaml
+      - ci/nlm/locks.py
+      - ci/recovery/io_probe.py
+      - ci/recovery/check_scope.py
+      - examples/conntrack/nfs_timeout.py
+      - ci/failover/**
+      - ci/safety/fixture.py
+      - ci/safety/fenced.py
+      - ci/safety/returning.py
+      - ci/safety/transport.py
+      - ci/safety/partition.py
+      - ci/exporter-image.sh
+
+permissions:
+  contents: read
+
+env:
+  STATE_TRIALS: ${{ inputs.trials || '5' }}
+
+jobs:
+  inputs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      image: ${{ steps.resolve.outputs.image }}
+      matrix: ${{ steps.resolve.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s ci/state
+      - id: resolve
+        run: |
+          echo "matrix=$(python3 -B ci/state/trials.py matrix)" >> "$GITHUB_OUTPUT"
+          image=$(ci/exporter-image.sh)
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "ArcticWolf $image" >> "$GITHUB_STEP_SUMMARY"
+
+  lab:
+    needs: inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    name: State / ${{ matrix.trial }} / ${{ matrix.scenario }} / ${{ matrix.backend }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.inputs.outputs.matrix) }}
+    env:
+      KUBECONFIG: ${{ github.workspace }}/bin/kubeconfig
+      TUNDRA_EXPORTER_IMAGE: ${{ needs.inputs.outputs.image }}
+      STATE_TRIAL: ${{ matrix.trial }}
+      BACKEND: ${{ matrix.backend }}
+      SCENARIO: ${{ matrix.scenario }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: python3 -B ci/state/trials.py setup
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: e8980c4f0cf7db9f13eed7ef3defbf3fba055faf
+          path: lab28
+          sparse-checkout: ci/failover
+          persist-credentials: false
+      - name: Start three kernels and NFS CSI
+        run: |
+          ci/install-tool.sh helm
+          export PATH="$PWD/bin:$PATH"
+          ci/failover/setup.sh --csi-only
+      - name: Prepare lab networking and verify exclusive disk transfer
+        run: |
+          sudo apt-get install -y -qq conntrack tcpdump
+          for guest in 192.168.241.2 192.168.241.3; do
+            ssh -i "$TUNDRA_LAB/id" -o BatchMode=yes -o StrictHostKeyChecking=yes \
+              -o "UserKnownHostsFile=$TUNDRA_LAB/known_hosts" "ubuntu@$guest" \
+              'sudo apt-get -o Acquire::Retries=3 install -y -qq conntrack iptables'
+          done
+          ci/failover/storage.sh
+      - name: Check SYN_SENT lifetimes in an isolated network namespace
+        if: matrix.scenario == 'multi' || matrix.scenario == 'multi-scoped'
+        run: sudo -n unshare --net env PYTHONPATH="$PWD/examples/conntrack" python3 -B ci/recovery/check_scope.py
+      - name: Verify original CSI mounts, locks and I/O
+        run: python3 -Bu ci/state/run.py
+      - name: Save trial evidence
+        if: always() && hashFiles('bin/result.json') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: state-${{ github.run_attempt }}-${{ matrix.trial }}-${{ matrix.scenario }}-${{ matrix.backend }}
+          path: bin/result.json
+          retention-days: 14
+          if-no-files-found: error
+      - name: Collect failure diagnostics
+        if: failure() && env.TUNDRA_LAB != ''
+        run: |
+          kubectl get nodes,pods,pvc -A -o wide || true
+          for ns in tundra-lab tundra-other; do
+            kubectl -n "$ns" logs -l app=nlm -c arcticwolf --tail=80 || true
+            kubectl -n "$ns" get events --sort-by=.metadata.creationTimestamp | tail -15 || true
+          done
+          sudo dmesg | grep -Ei 'NFS|lockd' | tail -30 || true
+
+  summary:
+    needs: [inputs, lab]
+    if: "!cancelled() && needs.inputs.result == 'success'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      TUNDRA_EXPORTER_IMAGE: ${{ needs.inputs.outputs.image }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: state-${{ github.run_attempt }}-*
+          path: results
+      - run: python3 -B ci/state/summary.py

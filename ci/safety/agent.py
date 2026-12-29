@@ -1,6 +1,7 @@
 """Observe the release's real callback rules without writing any nftables state."""
 
 import hashlib
+import os
 import re
 import subprocess
 
@@ -13,6 +14,11 @@ TABLE = "tundra_cb_" + ID
 
 def rollout(enabled, multi=False):
     options = ["--set", "conntrack.callbackSNAT.enabled=" + str(enabled).lower()]
+    if enabled and os.environ.get("SCENARIO") == "controller":
+        # The locally built manager image is imported only on the runner.
+        run("kubectl", "-n", "tundra-system", "patch", "deployment/tundra", "--type=merge",
+            "-p", '{"spec":{"template":{"spec":{"nodeSelector":{"tundra-client":"true"}}}}}')
+        options += ["--set", "controller.standardHA=true"]
     if enabled:
         namespaces = [LAB, OTHER] if multi else [LAB]
         options += ["--set-string", "conntrack.callbackSNAT.ingressInterface=tundrabr0",

@@ -42,6 +42,7 @@ func init() {
 
 // nolint:gocyclo
 func main() {
+	heartbeat := flag.Bool("heartbeat", false, "Renew the writer Lease from a Standard HA exporter Pod.")
 	var agentID string
 	flag.StringVar(&agentID, "conntrack-agent", "", "Run the node conntrack agent for this release ID.")
 	var callbacks conntrack.CallbackConfig
@@ -52,6 +53,8 @@ func main() {
 	var metricsCertPath, metricsCertName, metricsCertKey string
 	var webhookCertPath, webhookCertName, webhookCertKey string
 	var enableLeaderElection bool
+	var haNamespace string
+	flag.StringVar(&haNamespace, "standard-ha-namespace", "", "Trusted provider journal namespace for Standard HA. Empty disables HA.")
 	var probeAddr string
 	var secureMetrics bool
 	var enableHTTP2 bool
@@ -80,6 +83,21 @@ func main() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+	if *heartbeat {
+		if agentID != "" || haNamespace != "" || enableLeaderElection {
+			setupLog.Error(nil, "Heartbeat cannot run with controller or node agent flags")
+			os.Exit(1)
+		}
+		if err := runHeartbeat(ctrl.SetupSignalHandler()); err != nil {
+			setupLog.Error(err, "Heartbeat failed")
+			os.Exit(1)
+		}
+		return
+	}
+	if haNamespace != "" && !enableLeaderElection {
+		setupLog.Error(nil, "Standard HA requires leader election")
+		os.Exit(1)
+	}
 
 	if agentID != "" {
 		c, err := client.NewWithWatch(ctrl.GetConfigOrDie(), client.Options{Scheme: scheme})
@@ -207,8 +225,9 @@ func main() {
 	}
 
 	if err := (&controller.NFSExportReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		Client:      mgr.GetClient(),
+		HANamespace: haNamespace,
+		Scheme:      mgr.GetScheme(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "NFSExport")
 		os.Exit(1)

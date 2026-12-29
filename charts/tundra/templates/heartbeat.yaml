@@ -1,0 +1,65 @@
+{{- $exports := (.Values.heartbeat | default dict).exports | default list }}
+{{- if not (kindIs "slice" $exports) }}{{ fail "heartbeat.exports must be a list" }}{{ end }}
+{{- if and $exports (ne .Values.controller.standardHA true) }}
+{{- fail "heartbeat.exports requires controller.standardHA=true" }}
+{{- end }}
+{{- $seen := dict }}
+{{- range $entry := $exports }}
+{{- $uid := required "heartbeat exportUID is required" $entry.exportUID }}
+{{- $namespace := required "heartbeat namespace is required" $entry.namespace }}
+{{- if or (not (regexMatch "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$" $uid)) (hasKey $seen $uid) }}
+{{- fail "heartbeat exportUID must be a unique Kubernetes UID" }}
+{{- end }}
+{{- if or (gt (len $namespace) 63) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $namespace)) }}
+{{- fail "heartbeat namespace must be a valid writer namespace" }}
+{{- end }}
+{{- $_ := set $seen $uid true }}
+{{- $name := printf "tundra-heartbeat-%s" $uid }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace | quote }}
+  labels: {{- include "tundra.labels" $ | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels: {{- include "tundra.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: [{{ printf "tundra-ha-%s" $uid | quote }}]
+    verbs: ["patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels: {{- include "tundra.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $namespace | quote }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels: {{- include "tundra.labels" $ | nindent 4 }}
+data:
+  exportUID: {{ $uid | quote }}
+  writerNamespace: {{ $namespace | quote }}
+  image: {{ $.Values.controller.image | quote }}
+  imagePullPolicy: {{ $.Values.controller.imagePullPolicy | quote }}
+{{ end -}}

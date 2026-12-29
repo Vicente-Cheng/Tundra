@@ -1,6 +1,7 @@
 """E47. Lose A's API path while both NFS clients can still reach its exporter."""
 
 from contextlib import contextmanager
+from ipaddress import IPv4Address, IPv4Network
 import json
 import os
 from pathlib import Path
@@ -16,13 +17,19 @@ TABLE = "tundra_e47"
 
 
 @contextmanager
-def disconnect():
+def disconnect(pod=None):
     require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "disposable runner required")
+    sources = "192.168.241.2"
+    if pod:
+        # Include the exact writer in case the CNI preserves the Pod source.
+        ip = IPv4Address(pod)
+        require(ip in IPv4Network("10.42.0.0/16"), "unexpected writer Pod address")
+        sources = f"{{ {sources}, {ip} }}"
     # One private guest and the lab API port only. Keep SSH, NFS and NLM
     # reachable. The table is created exclusively and removed on every exit.
     run("sudo", "nft", "-f", "-", data=f"""create table ip {TABLE}
 add chain ip {TABLE} api {{ type filter hook input priority -10; policy accept; }}
-add rule ip {TABLE} api iifname "tundrabr0" ip saddr 192.168.241.2 ip daddr 192.168.241.1 tcp dport 6443 counter drop
+add rule ip {TABLE} api iifname "tundrabr0" ip saddr {sources} ip daddr 192.168.241.1 tcp dport 6443 counter drop
 """)
     try:
         yield

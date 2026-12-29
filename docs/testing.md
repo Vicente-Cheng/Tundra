@@ -148,9 +148,9 @@ E43 exercises two kinds of reuse.
 E44 keeps the holder on C and peer on B through an exporter restart, a
 planned A to B transfer or a fenced power cut with and without scoped
 socket resets. Two original locks and the I/O sampler stay active. Separate
-files exercise callbacks to C before and after the transition. A failed
-grace check stops the test before the second handoff. The power cut and
-disk transfer are limited to the disposable QEMU lab.
+files exercise callbacks to C before the transition and again after
+successful recovery. The unassisted power cut is a [negative control](#fenced-transport-recovery).
+The power cut and disk transfer are limited to the disposable QEMU lab.
 
 Only the isolated address reuse control installs manual rules. The CSI
 labs enable the agent through Helm and observe its table without signaling
@@ -464,10 +464,29 @@ fencing and recovery from a storage outage are outside this test.
 E45 in [Callback safety](../.github/workflows/callback-safety.yml) compares
 resetting TCP 2049 only, TCP 4045 only and both ports on the original
 clients. E44 keeps the unassisted and original scoped-reset controls.
-Each case uses fresh guests. All cases require two successful reclaims,
-zero refusals, continued exclusion, verified I/O, a fresh GRANTED callback
-and acquisition by the peer after release. A failed grace check stops
-the case. A successful callback before the power cut cannot satisfy it.
+Each case uses fresh guests.
+
+| Scenario | Expected result |
+| --- | --- |
+| E44 restart, planned transfer or scoped reset | Recovery |
+| E45 NLM-only or both ports | Recovery |
+| E44 no reset or E45 NFS-only | Negative control for lost exclusion |
+
+Recovery requires two successful reclaims, zero refusals, continued
+exclusion, verified I/O, a fresh GRANTED callback and acquisition by the
+peer after release. A failed grace check stops the case. A successful
+callback before the power cut cannot satisfy it.
+
+The negative controls leave the original NLM connections alone. Require
+two held locks on A, both recorded clients notified by B, zero reclaims,
+zero refusals and zero locks left on B after grace. A fresh peer on B
+must acquire both locks on the original files while the holder on C
+still reports both local write locks in fdinfo before and after the probe.
+Check the original CSI mounts and the independent control export throughout.
+A timeout, missing evidence, partial reclaim or successful recovery fails
+the control. A passing control warns of lost exclusion and contributes
+**no successful recovery**. Discard the lab with the original holder
+unreleased.
 
 Before cutting power, the lab records each client's established sockets
 and both sides of their conntrack entries. It requires exactly one socket
@@ -484,7 +503,8 @@ only on a disposable GitHub-hosted runner with a private QEMU network.
 4. Check the control export's NFS and NLM sockets on C. Attach the disks
    to B only after successful checks. A partial reset aborts the transfer.
    Operations on different clients are sequential and cannot be rolled back.
-5. Report grace, first verified I/O and post-transfer lock behavior separately.
+5. Report grace and post-transfer lock behavior. Measure first verified I/O
+   for recovery cases only.
    The second export uses independent storage on B outside the callback
    allowlist. Check its heartbeats, locks and release even on failure.
 
@@ -558,6 +578,13 @@ disk images before and after the observations.
 | Heal | Remove the API rule without moving the disks. Require the original boot, exporter Pod and Service backend on A, fresh I/O and lock exclusion. |
 | Return | Fence A by cutting VM power. Verify exit and both released image locks before resetting either client. Transfer to B and verify both reclaims, grace and I/O before rebooting A. |
 
+After healing, Node readiness can precede recovery of the k3s exec tunnel.
+Poll read-only metrics on the original Pod every two seconds with a
+90-second retry window. Retry only the tunnel's HTTP 502 while dialing
+A's kubelet. Require the same backend and two held locks with no frozen
+locks or waiters before the final handoff. Never replay lock operations
+or callbacks to work around a tunnel failure.
+
 The [return test](../ci/safety/returning.py) starts the same root image
 with its CPUs paused. Through QMP it tries to attach each export image for
 writing. Both attempts must fail specifically on the writer lock. An
@@ -583,7 +610,7 @@ takeover.
 
 E48 in [Callback safety](../.github/workflows/callback-safety.yml) exercises
 the [Go provider](../test/qemu) in a fresh process for every command. Run
-`go test -race ./test/qemu ./internal/fencing` and
+`go test -race ./internal/fencehost ./internal/fencing` and
 `python3 -B -m unittest discover -s ci/safety` for the local fault tests.
 The VM scenario requires the disposable GitHub-hosted lab.
 
@@ -691,6 +718,179 @@ not an exact grace duration. Compare repeated runs before drawing latency
 conclusions. Run `python3 -B -m unittest discover -s ci/compare` locally
 to check the evidence parser.
 
+### ArcticWolf state backend comparison
+
+E58 in [ArcticWolf state backends](../.github/workflows/state-backends.yml)
+compares a mounted state PVC with ArcticWolf's Kubernetes `state_secret`.
+This experiment runs standalone Pods. It does not change the controller,
+Helm chart or the supported NFSExport API. Each cell starts a fresh
+three-kernel k3s lab with client C, writer A and peer B. B also hosts the
+successor in cross-node trials. The workflow resolves ArcticWolf head once
+and pins the same digest for all jobs in the matrix.
+
+Both modes move the same two QEMU disks to keep the storage fixture
+constant. Only the PVC writer mounts the state disk. The Secret writer
+uses a dedicated service account with get/update on one existing Secret
+in its own namespace. The file handle key is separate and stable. Each
+export has at most one running writer. Starting a Secret-backed server
+claims ownership, so there is no running standby.
+
+| Case | Intervention and checks |
+| --- | --- |
+| delete | Delete the Pod normally and start a fresh Pod on A. Check for a clean Secret handoff. |
+| kill | SIGKILL the exact container on A, confirm exit 137 and replace it on A. |
+| planned | Stop A, detach both disks and attach them on B before starting the successor. |
+| power | Cut power to the pinned guest. Verify process exit and release of both disk locks before out-of-service handling. Reset only the two pinned NFS and NLM transports on each client. Attach on B, then reboot A without either disk and verify continued exclusion. |
+| partition | Block A's API path for at least 19 seconds. Check the local freeze metric over SSH, fresh fsync and peer read, then thaw and the same owner. Never start B. |
+| multi | Hold locks through two distinct Services on the same client nodes. Replace only the second exporter on A and verify both exports. The second export uses separate local-path storage. |
+
+For Secret replacements require the same Secret UID, the original holder
+marked `given back` on a clean stop or still `held` after a crash, and a
+new token after startup. For every replacement require notifications to
+both distinct clients, two granted reclaims and zero refusals. Keep both
+original CSI mounts and descriptors open. Verify peer exclusion for flock
+and fcntl before release, then acquisition of both after release. A healthy
+Pod or a successful file operation alone cannot pass a case.
+
+Each trial produces one sample. Time starts at the delete or kill request,
+or at the VM power cut. The first verified
+I/O is the first write, fsync and read-back sample after the old writer
+was confirmed offline. Gap spans the two samples around that interruption.
+Pod readiness and final grace observation are separate runner timestamps.
+Measurements include scheduling, image pulls, a five-second routing init
+container and any node detection or disk transfer. They do not isolate
+the server's internal wait. The partition trial has no replacement.
+
+Inspect each job log and its 14-day result artifact. Missing, failed and
+mixed-attempt trials cannot pass the summary. Re-run all jobs for a new
+comparison. Results apply only to this topology. A Secret claim neither
+isolates storage nor prevents a disconnected writer from serving file I/O.
+
+### State backend stability matrix
+
+E59 extends [E58](#arcticwolf-state-backend-comparison) in the same
+workflow. Trial 1 covers all six original scenarios plus the E61 scoped
+variant. Subsequent trials repeat SIGKILL, planned A-to-B transfer and
+both second Service restart variants. Each job uses a new lab. The
+default five trials give 46 jobs including the six single-run controls.
+Manual dispatch accepts 1, 5, 10 or 20 trials per backend for the
+repeated scenarios.
+
+The [summary](../ci/state/summary.py) counts verified jobs separately
+from complete pairs. A pair requires one PVC and one Secret result with
+the same scenario, trial number, image digest, revision, run and attempt.
+Both must pass all checks, including the unchanged export in the
+two-Service case. Only complete pairs contribute to timing distributions.
+Setup failures, missing evidence and failed checks leave the run red.
+Inspect the failing job to distinguish a lab issue from a recovery failure.
+
+Read the individual rows alongside the nearest-rank p50, p95 and maximum.
+At five or ten samples p95 equals the maximum. Independent runners can
+differ in scheduling and download time. Compare Pod readiness with first
+verified I/O before attributing a delay to state handoff. These samples
+cannot establish a production latency bound or qualify a new default.
+
+Run `python3 -B -m unittest discover -s ci/state` to check the matrix
+and evidence rules locally.
+
+### Multi-Service I/O stalls
+
+E60 adds passive diagnostics to the E59 `multi` and `delete` trials.
+Both replace one exporter on A. The single-Service control runs once
+per backend and uses different storage from the second Service. In
+`multi`, the first Service stays up and its holder records the largest
+gap between verified I/O samples while the second recovers. The lab
+uses NFS CSI without Tundra's conntrack agent. E60 leaves timeout
+settings and existing flows unchanged.
+
+Read the [reconnect timeline](../ci/state/reconnect.py) from the delete
+request on C's monotonic clock. The per-trial JSON includes the original
+and replacement Pod identities, sampled transitions and matched SYNs.
+
+- Poll the target EndpointSlice and IPv4 TCP 2049 conntrack entries on C
+  with 400 ms and 200 ms pauses respectively. Timestamps are observations
+  after each read. A transition can be missed. Endpoint readiness alone
+  cannot establish when kube-proxy installed the new rules.
+- Capture outbound NFS SYN headers on A's TAP. Match the original Service
+  and reserved port before NAT, then the observed reply tuple on the wire.
+  Count retries to the old Pod after the successor endpoint was observed
+  and before the first verified I/O. Report the first new SYN and the
+  first observed established mapping separately. Reject reused Pod IPs,
+  incomplete traces and missing successor SYNs. No packet files are saved.
+- Compare peak fsync with WRITE transmissions beyond the operation count,
+  major timeouts and cumulative RPC queue and round-trip time from the
+  holder's mountstats. These deltas span both checkpoints. TCP SYN retries
+  do not necessarily increment RPC retransmissions.
+
+Look for late old-Pod SYNs during long gaps, then compare the first
+new SYN with recovered I/O. This test measures correlation.
+
+### Multi-Service scoped conntrack mitigation
+
+E61 pairs each E60 `multi` baseline with a fresh `multi-scoped` lab using
+the same state backend, trial number, image digest, revision, run and
+attempt. The first Service remains active in both labs. Both exports
+must retain their mounts and pass flock and fcntl checks, including
+acquisition after release. The replacement must also pass grace checks.
+
+- In an isolated network namespace, [check the helper](../ci/recovery/check_scope.py)
+  against unanswered connections. Require five seconds on the test
+  address at TCP 2049 and 120 seconds on TCP 4045 and a second address.
+- In the scoped lab, install the [existing policy](../examples/conntrack/nfs_timeout.py)
+  on C after both mounts are active, only for the second ClusterIP at
+  TCP 2049. Leave both guests alone. Require a counter increase during
+  replacement and verify removal afterwards. The baseline installs
+  no policy on C. Both arms check the original 120-second host default
+  and absence of a helper table for the untouched Service.
+- Compare only complete policy pairs within each backend. Read the
+  distribution of first verified I/O and peak fsync alongside late SYNs
+  and the maximum control gap. TTL is the largest sampled remaining
+  SYN_SENT lifetime for the old Pod. A five-second setting does not
+  bound I/O latency. Repeated SYNs and client backoff can extend a stall.
+
+The report flags inconclusive comparisons if the baseline never shows
+a stall of at least 30 seconds with a late old-Pod SYN, or if the scoped
+trials never sample a pending old-Pod mapping. The threshold is for
+triage. This standalone lab evaluates the rule, not automatic discovery
+or the [DaemonSet lifecycle](conntrack.md).
+
+### Controller-managed reconnects during failover
+
+E62 in [Callback safety](../.github/workflows/callback-safety.yml) runs
+the Helm controller and conntrack DaemonSet with two locking NFSExports
+in separate namespaces. Only client C runs the agent. Its reconnect set
+covers both Services even though the callback allowlist covers only
+the moving export. The observer reads the release's nftables table.
+It never installs the manual timeout helper.
+
+| Job | Transfer and timing origin |
+| --- | --- |
+| E62 planned | Cordon A and stop the ordinary exporter. Move both disks to B before the Deployment can start the replacement. Measure from the delete request. |
+| E54 + E62 power loss | Run the steady-manager Standard HA path below. Measure from the QEMU power cut, including node detection, fencing checks, authorized transport resets and admission. |
+
+The control export stays on B and uses separate local-path volumes. It
+warms the exporter image on B. Keep the original E44 planned job as the
+single-export comparison. Do not attribute differences in total recovery
+time to the timeout alone.
+
+1. Require an empty managed set, then the first ClusterIP and finally both
+   ClusterIPs. Verify the five-second TCP 2049 rule, its OUTPUT priority
+   and the original 120-second host SYN_SENT default.
+2. Sample membership and counters during the move with a 500 ms pause
+   between reads. Fail if either IP disappears at a sample, a counter
+   drops, or the target's sampled SYN_SENT lifetime exceeds five seconds.
+   A fast handshake can pass between samples. An empty `pending_s` means
+   no pending lifetime was observed.
+3. Require an increased shared SYN counter. Independently check that C's
+   NFS and NLM sockets now reach B with new kernel cookies. Both control
+   sockets must keep their original tuples and cookies. Check committed
+   data, original CSI mounts, both lock reclaims, exclusion until release
+   and subsequent acquisition. Inspect the control heartbeat gap and the
+   `E62 transfer` log alongside each job's first verified I/O.
+4. Delete the control export and require only the moving Service to
+   remain. Delete the last export and require the managed set to be empty
+   while the DaemonSet is still running.
+
 ### Standard HA takeover
 
 [Callback safety](../.github/workflows/callback-safety.yml) runs E51 on
@@ -749,3 +949,153 @@ several seconds later. A roughly 45-second interval from power loss to
 this measurement. E51 separately checks VM exit and both disk locks before
 applying the out-of-service taint. Detection time alone gives no guarantee
 about fencing, Pod deletion, client I/O or lock recovery.
+
+### Standard HA controller guards
+
+[E52](../ci/test-standard-ha.sh) deploys the packaged manager to the
+disposable k3s cluster. Verify that a disabled manager and an enabled
+manager without a provider both withhold the writer. Ignore a tenant
+journal. Commit an expired synthetic attempt as ManualRequired. Restart
+the manager and reject a changed export without replacing the journal.
+
+E52 tests the controller boundary. It never supplies a live fencing proof.
+E51 exercises a separate QEMU provider and real client kernels. Neither
+test establishes that a particular production provider enforces fencing.
+
+### Controller-driven Standard HA takeover
+
+[Callback safety](../.github/workflows/callback-safety.yml) runs E53 and E54
+on three independent kernels per job, as in E51. Both enable Standard HA in the Helm
+release and create a locking export with `spec.haMode: Standard`. The
+[lab provider](../ci/safety/controller_ha.py) supplies a single-run Pod on
+A and an unscheduled, gated Pod on B. No exporter Deployment is allowed.
+
+1. Verify the manager Lease, initial serving assertion, original CSI mounts,
+   both locks and a GRANTED handoff. Pin the journal UID and both volumes.
+2. Enroll the attempt and withdraw the endpoint. Power off A, verify process
+   exit and both disk locks, then wait for node detection and Pod removal.
+3. Send versioned observations to the release namespace. Require the manager
+   to consume each observation and advance exactly one revision in the
+   journal and NFSExport status. The Go provider rejects local `advance`.
+4. Reserve the scoped reset batch and reset both sockets on both clients.
+   Discard the reply and verify the original reservation and deadline.
+   E53 rolls the manager Deployment before submitting receipts. Require a
+   new Pod UID and Lease holder before incrementing the journal term.
+   E54 keeps the original manager, Lease holder and term through publication.
+5. Reject mismatched terms, duplicate resets, workload substitution and duplicate
+   admission. Supply the original receipts and verify the manager's startup
+   approval before the provider attaches either disk and opens B's gate.
+6. Withhold the serving assertion until both clients were notified, both
+   locks reclaimed without refusals, both routes checked on each client and
+   fresh post-grace I/O verified. Require the original ClusterIP and mounts,
+   a new GRANTED handoff, exclusion until release and subsequent acquisition
+   of both locks. Check the independent control export throughout.
+
+E53, E54 and the E55 matrix use the [external fencing host](fencing-host.md)
+with the [QEMU adapter](../ci/safety/fence_adapter.py). The supervisor
+registers A and both backing IDs before the initial serving assertion.
+Each command uses a new host process. The manager owns transfer decisions.
+The adapter owns observations, term changes, hardware actions and launch admission.
+It serializes provider calls under a directory lock and conditionally
+patches the ConfigMap using its UID and resource version. A conflicting
+write stops the experiment. The runner, API server and provider storage
+survive this test. It does not simulate loss of the control plane or
+provide a production fencing driver.
+
+#### Reading the takeover timeline
+
+Use **first verified I/O after power loss** for client recovery. The CSI
+holder and the QEMU supervisor share the runner's monotonic clock. The
+I/O gap spans the last verified sample before transfer and the first one
+afterward, including sampling time. A successful write can precede or
+follow the Pod Ready observation. The controller publishes the endpoint
+only after further checks, including a fresh post-grace write.
+
+The [job summary](../ci/safety/latency.py) reports cumulative and incremental
+times for node detection, out-of-service handling, Pod removal, resets,
+attachment, gate removal and startup. E53 also times rollout and subsequent
+Lease observation. Election can overlap rollout. Journal timings start
+before the observation patch and end when the lab sees consumption. They
+include API calls and up to one polling interval (200 ms) between reads.
+They overlap the main timeline and should not be added to it.
+
+Both jobs include safety probes and provider checks on the critical path.
+Compare repeated runs with the same images. A single pair on separate
+runners cannot establish the cost of a restart or a recovery guarantee.
+
+### Fast failure detection
+
+E55 repeats the E54 steady-manager test with `spec.fastFailureDetection`
+enabled. Both guests import the manager image from this build. The
+[Go heartbeat agent](../internal/heartbeat/agent.go) runs in the writer
+Pod as a [native sidecar](standard-ha.md#tundra-heartbeat-sidecar). E55
+enrolls the export with Helm and impersonates the writer account to verify
+patch access to its Lease and denial for another Lease and the journal.
+The [provider renderer](../cmd/render-heartbeat/main.go) prepares both
+writers from live objects. The lab overrides the API address before
+approval so the partition reaches the sidecar. E55 checks for a running
+sidecar and a fresh renewal on each writer. Only the
+sidecar receives a projected token for the named Lease. The API partition
+covers the guest and the exact writer Pod IP so it also works when the
+network preserves the Pod source address.
+
+- Block A's API path while preserving NFS traffic. Require heartbeat
+  expiry before Kubernetes marks the node unhealthy. Verify the same
+  disk owner, a fresh cross-client write and read, both locks, unchanged
+  transports, no transfer checkpoint and a gated successor. Restore the
+  API path and require the original writer to regain readiness.
+- Cut power to A and wait for the same signal before enrolling the
+  transfer. The [lab adapter](../ci/safety/fast.py) checks the pinned
+  guest, pidfd exit and both image locks. The provider rechecks the
+  operation, process absence and exclusive disk access under its lock.
+  Only after proof verification may this disposable lab remove the disk
+  label and retire the exact Pod with a UID precondition and zero grace.
+  No production controller path performs these actions.
+- Reuse E54 reset, admission, client and lock checks. Require a fresh
+  heartbeat from B on the original Lease before publishing readiness.
+
+Compare the power-cut-to-first-verified-I/O interval with E54 in the
+same workflow. A sub-minute recovery is the experimental target. The
+comparison includes both earlier detection and expedited, fenced Pod
+retirement. It cannot isolate the cost of either change.
+
+### Fast detection stability matrix
+
+E56 aggregates independent [E55 trials](#fast-failure-detection) in
+[Callback safety](../.github/workflows/callback-safety.yml). Pull requests
+matching that workflow and manual runs with `trials=all` run five E55
+trials alongside the other safety checks. To run only the fast detection
+matrix, select **Run workflow** and choose 5, 10 or 20 trials. Each trial
+uses a fresh hosted runner, three independent Linux kernels, a new pair
+of disks and new CSI mounts. Up to five trials run concurrently. All
+trials in a run use the same Tundra revision and resolved ArcticWolf digest.
+
+Each trial first isolates the API path and verifies recovery on the same
+writer without a transfer. It then cuts power to A and checks fenced
+takeover by B. The summary reports these intervals in milliseconds.
+
+- API partition detection starts when the lab blocks API traffic.
+- Heartbeat expiry, fence verification, first verified I/O on the original
+  mount, grace confirmation and export readiness start at power loss.
+  The Lease runs from its last renewal, which can precede power loss.
+- The transfer gap spans the two verified client samples around takeover.
+  The maximum gap covers the full checkpoint window, including the API
+  partition. Both include the sampler interval.
+
+Lock recovery requires both recorded clients notified, two grants, zero
+refusals, peer exclusion until release, acquisition of both locks after
+release and a fresh GRANTED callback. The report counts verified outcomes
+against all planned trials. A cleanup failure can leave lock recovery
+verified while excluding the trial from latency statistics.
+
+Only complete trials enter nearest-rank P50, P95 and maximum calculations.
+With fewer than 20 observations P95 is the maximum. Treat the results as
+observations of the disposable lab. A missing, invalid or incomplete trial
+fails E56 even if other trials pass. Inspect the last recorded phase and
+the corresponding job log to identify the cause. A setup failure alone
+provides no lock recovery evidence.
+
+Each trial uploads `fast-trial.json` in `fast-<attempt>-<trial>` for 14 days.
+The summary checks the run, attempt, revision, image and trial ID. Use
+**Re-run all jobs** to collect a new complete sample. Rerunning only
+failed jobs leaves the other trials missing from the new attempt.

@@ -3,7 +3,9 @@
 The [internal Go contract](../internal/fencing/provider.go) defines what
 Tundra would need from infrastructure during [fenced recovery](fenced-recovery.md).
 It has no default adapter. The controller does not call it, and installing
-the chart grants no additional privileges.
+the chart grants no additional fencing privileges. For Standard HA,
+the [external fencing host](fencing-host.md) runs the contract outside the
+cluster and requires a site-specific enforcement adapter.
 
 In [E47](testing.md#network-partition-and-returning-writer), A still served
 a fresh write and a peer read while Kubernetes reported `Ready=Unknown`.

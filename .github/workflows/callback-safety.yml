@@ -2,11 +2,26 @@ name: Callback safety
 
 on:
   workflow_dispatch:
+    inputs:
+      trials:
+        description: Run all safety checks or only the indicated number of fast detection trials
+        type: choice
+        options: [all, '5', '10', '20']
+        default: all
   pull_request:
     paths:
       - .github/workflows/callback-safety.yml
       - ci/safety/**
+      - ci/state/reconnect.py
+      - ci/state/mitigation.py
       - test/qemu/**
+      - internal/fencehost/**
+      - cmd/tundra-fence/**
+      - internal/heartbeat/**
+      - pkg/provider/**
+      - cmd/render-heartbeat/**
+      - charts/tundra/templates/heartbeat.yaml
+      - cmd/heartbeat.go
       - internal/fencing/**
       - internal/recovery/**
       - ci/granted/**
@@ -17,6 +32,8 @@ on:
       - ci/exporter-image.sh
       - examples/nfs-csi/**
       - internal/controller/resources.go
+      - internal/controller/ha.go
+      - internal/controller/nfsexport_controller.go
       - internal/conntrack/**
       - cmd/main.go
       - charts/tundra/templates/conntrack.yaml
@@ -32,11 +49,23 @@ jobs:
     timeout-minutes: 5
     outputs:
       exporter: ${{ steps.resolve.outputs.exporter }}
+      trials: ${{ steps.matrix.outputs.trials }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - run: python3 -B -m unittest discover -s ci/safety
+      - name: Select independent E55 trials
+        id: matrix
+        env:
+          COUNT: ${{ inputs.trials || 'all' }}
+        run: |
+          case "$COUNT" in
+            all) COUNT=5 ;;
+            5|10|20) ;;
+            *) exit 1 ;;
+          esac
+          echo "trials=[$(seq -s, 1 "$COUNT")]" >> "$GITHUB_OUTPUT"
       - name: Resolve one digest for every lab
         id: resolve
         run: |
@@ -44,6 +73,7 @@ jobs:
           echo "exporter=$image" >> "$GITHUB_OUTPUT"
           echo "ArcticWolf $image" >> "$GITHUB_STEP_SUMMARY"
   reuse:
+    if: github.event_name == 'pull_request' || inputs.trials == 'all'
     name: E43 / address and port reuse
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -58,6 +88,7 @@ jobs:
           ci/safety/reuse.sh
 
   safety:
+    if: github.event_name == 'pull_request' || inputs.trials == 'all'
     needs: image
     strategy:
       fail-fast: false
@@ -69,12 +100,15 @@ jobs:
             name: E44 / exporter restart
           - scenario: planned
             name: E44 / planned transfer
+          - scenario: planned
+            track: 'true'
+            name: E62 / managed reconnects during planned transfer
           - scenario: loss
-            name: E44 / power loss without reset
+            name: E44 / negative control / lost exclusion without reset
           - scenario: reset
             name: E44 / power loss with scoped reset
           - scenario: nfs
-            name: E45 / fenced NFS reset only
+            name: E45 / negative control / lost exclusion with NFS-only reset
           - scenario: nlm
             name: E45 / fenced NLM reset only
           - scenario: both
@@ -91,6 +125,13 @@ jobs:
             name: E48 / QEMU fencing provider restart
           - scenario: standard
             name: E51 / Standard HA fenced takeover
+          - scenario: controller
+            manager: restart
+            name: E53 / Standard HA with manager restart
+          - scenario: controller
+            manager: steady
+            track: 'true'
+            name: E54 + E62 / Standard HA with steady manager and managed reconnects
           - scenario: ordinary
             name: E49 / negative control for ordinary startup with missing reclaims
     name: Agent / ${{ matrix.name }}
@@ -100,10 +141,15 @@ jobs:
       KUBECONFIG: ${{ github.workspace }}/bin/kubeconfig
       TUNDRA_EXPORTER_IMAGE: ${{ needs.image.outputs.exporter }}
       SCENARIO: ${{ matrix.scenario }}
-    steps:
+      TUNDRA_MANAGER_MODE: ${{ matrix.manager }}
+      TUNDRA_TRACK_RECONNECTS: ${{ matrix.track }}
+    steps: &lab
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Start the trial record
+        if: env.TUNDRA_TRIAL != ''
+        run: python3 -B ci/safety/stability.py setup
       # Use the transfer helpers from the separate #28 branch, never a floating ref.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -112,12 +158,23 @@ jobs:
           sparse-checkout: ci/failover
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
-        if: matrix.scenario == 'provider' || matrix.scenario == 'standard'
+        if: matrix.scenario == 'provider' || matrix.scenario == 'standard' || matrix.scenario == 'controller'
         with:
           go-version-file: go.mod
       - name: Build the lab-only fencing provider
         if: matrix.scenario == 'provider' || matrix.scenario == 'standard'
         run: go build -o bin/qemu-provider ./test/qemu
+      - name: Build the external fencing host and prepare the lab adapter
+        if: matrix.scenario == 'controller'
+        run: |
+          go build -o bin/tundra-fence ./cmd/tundra-fence
+          chmod 0755 ci/safety/fence_adapter.py
+      - name: Build the provider heartbeat renderer
+        if: matrix.manager == 'fast'
+        run: go build -o bin/render-heartbeat ./cmd/render-heartbeat
+      - name: Check the heartbeat agent for data races
+        if: matrix.manager == 'fast'
+        run: go test -race -shuffle=on -count=10 ./internal/heartbeat ./pkg/provider ./internal/fencehost
       - name: Prepare instrumented controller and pinned transfer helpers
         run: |
           ci/install-tool.sh helm
@@ -126,6 +183,15 @@ jobs:
           ci/safety/build.sh
       - name: Start three kernels and register NFS CSI
         run: lab28/ci/failover/setup.sh
+      - name: Import the same Tundra image on both writer nodes
+        if: matrix.manager == 'fast'
+        run: |
+          image="tundra-controller:$(git rev-parse HEAD)"
+          echo "TUNDRA_SIDECAR_IMAGE=$image" >> "$GITHUB_ENV"
+          for guest in 192.168.241.2 192.168.241.3; do
+            docker save "$image" | ssh -i "$TUNDRA_LAB/id" -o BatchMode=yes -o StrictHostKeyChecking=yes \
+              -o "UserKnownHostsFile=$TUNDRA_LAB/known_hosts" "ubuntu@$guest" "sudo k3s ctr images import -"
+          done
       - name: Prepare dedicated data and state disks
         run: ci/failover/storage.sh
       - name: Verify stale cookies on reused TCP tuples in a private namespace
@@ -137,10 +203,26 @@ jobs:
           '
       - name: Check callback routing, exclusion and cleanup
         run: python3 -Bu ci/safety/lab.py "$SCENARIO"
+      - name: Preserve the last phase even on failure
+        if: always() && env.TUNDRA_TRIAL != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fast-${{ github.run_attempt }}-${{ env.TUNDRA_TRIAL }}
+          path: bin/fast-trial.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Collect cluster evidence
         if: failure()
         run: |
           kubectl get nodes,pods,pvc,pv -A -o wide || true
+          if [[ "$SCENARIO" == controller ]]; then
+            kubectl -n tundra-lab get nfsexport/shared-files -o yaml || true
+            kubectl -n tundra-system logs deployment/tundra --tail=60 || true
+            kubectl -n tundra-system get leases || true
+            if [[ "$TUNDRA_MANAGER_MODE" == fast ]]; then
+              kubectl -n tundra-lab logs -l storage.polr.io/export-uid -c heartbeat --tail=15 || true
+            fi
+          fi
           if [[ ( "$SCENARIO" == return || "$SCENARIO" == provider ) && -f "$TUNDRA_LAB/server-a/return.console" ]]; then
             tail -40 "$TUNDRA_LAB/server-a/return.console"
           fi
@@ -152,6 +234,48 @@ jobs:
           kubectl -n tundra-system logs ds/tundra-conntrack --tail=60 || true
           kubectl get endpointslices -A -o wide || true
           sudo nft list tables || true
-          for table in $(sudo nft list tables | awk '/^table ip tundra_cb_[a-f0-9]+$/ {print $3}'); do
+          for table in $(sudo nft list tables | awk '/^table ip tundra_(cb|auto)_[a-f0-9]+$/ {print $3}'); do
             sudo nft -n list table ip "$table" || true
           done
+
+  fast:
+    needs: image
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        scenario: [controller]
+        manager: [fast]
+        trial: ${{ fromJSON(needs.image.outputs.trials) }}
+    name: Agent / E55 / fast detection under API partition and power loss / trial ${{ matrix.trial }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      KUBECONFIG: ${{ github.workspace }}/bin/kubeconfig
+      TUNDRA_EXPORTER_IMAGE: ${{ needs.image.outputs.exporter }}
+      SCENARIO: ${{ matrix.scenario }}
+      TUNDRA_MANAGER_MODE: ${{ matrix.manager }}
+      TUNDRA_TRIAL: ${{ matrix.trial }}
+    steps: *lab
+
+  stability:
+    name: E56 / Fast detection stability
+    needs: [image, fast]
+    if: "!cancelled() && needs.image.result == 'success'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: fast-${{ github.run_attempt }}-*
+          path: results
+      - name: Require complete trials and summarize observed recovery
+        if: "!cancelled()"
+        env:
+          TRIALS: ${{ needs.image.outputs.trials }}
+          TUNDRA_EXPORTER_IMAGE: ${{ needs.image.outputs.exporter }}
+          LAB_RESULT: ${{ needs.fast.result }}
+        run: python3 -B ci/safety/stability.py report

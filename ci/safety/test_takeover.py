@@ -66,7 +66,7 @@ class StandardTests(unittest.TestCase):
 
     @patch("takeover.wait", lambda f: f())
     def test_no_adoption_of_scheduled_pod(self):
-        export = Mock(uid="export")
+        export = Mock(uid="export", driver=None)
         export.get.return_value = {"items": [{"spec": {"nodeName": "server-b"}}]}
         old = {"metadata": {"labels": {}, "ownerReferences": [{"kind": "ReplicaSet", "controller": True}]}}
         with self.assertRaisesRegex(RuntimeError, "early exporter"):

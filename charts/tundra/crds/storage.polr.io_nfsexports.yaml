@@ -52,6 +52,19 @@ spec:
                 x-kubernetes-validations:
                 - message: exportPath is immutable
                   rule: self == oldSelf
+              fastFailureDetection:
+                description: |-
+                  FastFailureDetection requires a provider-renewed writer Lease for readiness.
+                  Expiry signals suspicion only. The provider must still fence the writer.
+                type: boolean
+              haMode:
+                default: Disabled
+                description: HAMode selects provider-controlled startup for a new
+                  locking export.
+                enum:
+                - Disabled
+                - Standard
+                type: string
               locking:
                 default: {}
                 description: Locking enables NFSv3 NLM for ClusterIP exports. It is
@@ -148,6 +161,18 @@ spec:
             - message: locking requires a ClusterIP service
               rule: '!has(self.locking) || !self.locking.enabled || !has(self.service)
                 || self.service.type == ''ClusterIP'''
+            - message: Standard HA requires locking
+              rule: '!has(self.haMode) || self.haMode != ''Standard'' || (has(self.locking)
+                && self.locking.enabled)'
+            - message: Standard HA must be selected at creation
+              rule: (has(self.haMode) && self.haMode == 'Standard') == (has(oldSelf.haMode)
+                && oldSelf.haMode == 'Standard')
+            - message: Fast failure detection requires Standard HA
+              rule: '!has(self.fastFailureDetection) || !self.fastFailureDetection
+                || (has(self.haMode) && self.haMode == ''Standard'')'
+            - message: Fast failure detection must be selected at creation
+              rule: (has(self.fastFailureDetection) && self.fastFailureDetection)
+                == (has(oldSelf.fastFailureDetection) && oldSelf.fastFailureDetection)
           status:
             properties:
               conditions:
@@ -223,6 +248,31 @@ spec:
                 - mountOptions
                 - server
                 - share
+                type: object
+              ha:
+                description: HAStatus summarizes the provider journal. It never grants
+                  access to storage.
+                properties:
+                  bindingDigest:
+                    type: string
+                  journalUID:
+                    type: string
+                  leaseUID:
+                    description: LeaseUID pins the provider heartbeat across renewals
+                      and writer changes.
+                    type: string
+                  operationID:
+                    type: string
+                  phase:
+                    type: string
+                  revision:
+                    type: string
+                  serviceUID:
+                    type: string
+                  term:
+                    description: Term and revision are decimal strings to preserve
+                      uint64 values.
+                    type: string
                 type: object
               handleKeyDigest:
                 type: string
