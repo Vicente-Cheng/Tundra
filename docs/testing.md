@@ -886,10 +886,38 @@ time to the timeout alone.
    sockets must keep their original tuples and cookies. Check committed
    data, original CSI mounts, both lock reclaims, exclusion until release
    and subsequent acquisition. Inspect the control heartbeat gap and the
-   `E62 transfer` log alongside each job's first verified I/O.
+   `Managed transfer` log alongside each job's first verified I/O.
 4. Delete the control export and require only the moving Service to
    remain. Delete the last export and require the managed set to be empty
    while the DaemonSet is still running.
+
+### Managed reconnects on both clients
+
+E63 repeats the E62 planned transfer and steady-manager Standard HA
+power cut in fresh labs. C holds both locks. B mounts the same export
+as a peer before the move and becomes the new server. The two clients
+have independent Linux kernels. The [peer setup](../ci/safety/peer-agent.sh)
+renders only the chart's conntrack DaemonSet and RBAC for B. It uses the
+same image as C with a separate table. The controller and callback SNAT
+stay on C.
+
+Each kernel must independently pass the E62 discovery, timeout, counter,
+socket and deletion checks. Compare cookies within one kernel only.
+Require both control sockets on each node to stay unchanged. Check both
+lock reclaims and verify that B remains excluded until C releases the
+locks. The Standard HA job still requires fencing and both clients'
+explicit reset receipts. The reconnect timeout cannot retire an
+established transport.
+
+B writes, fsyncs and reads back a separate sequence on its original CSI
+mount every 200 ms. Require a checkpoint before the move and another
+after grace and exclusion checks. C must read at least the final
+checkpoint sequence written by B. The `E63 server-b` log reports B's
+maximum interval between verified writes and peak fsync time. This gap
+includes the sampling interval. B's monotonic clock has a different
+origin from C's, so only C reports time from the transfer trigger.
+The additional peer writes change the workload. Comparing E62 and E63
+alone cannot establish the latency benefit of the second agent.
 
 ### Standard HA takeover
 
