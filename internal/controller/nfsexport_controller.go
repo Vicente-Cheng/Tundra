@@ -80,6 +80,9 @@ func (r *NFSExportReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 }
 
 func (r *NFSExportReconciler) sync(ctx context.Context, e *api.NFSExport) (*api.Endpoint, string, string, error) {
+	if e.Spec.FastFailureDetection && e.Spec.HAMode != "Standard" {
+		return nil, "HAInvalid", "Fast failure detection requires Standard HA", nil
+	}
 	if e.Spec.HAMode == "Standard" {
 		if r.HANamespace == "" {
 			return nil, "HADisabled", "Standard HA is disabled on this controller", nil
