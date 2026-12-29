@@ -583,7 +583,7 @@ takeover.
 
 E48 in [Callback safety](../.github/workflows/callback-safety.yml) exercises
 the [Go provider](../test/qemu) in a fresh process for every command. Run
-`go test -race ./test/qemu ./internal/fencing` and
+`go test -race ./internal/fencehost ./internal/fencing` and
 `python3 -B -m unittest discover -s ci/safety` for the local fault tests.
 The VM scenario requires the disposable GitHub-hosted lab.
 
@@ -791,7 +791,7 @@ A and an unscheduled, gated Pod on B. No exporter Deployment is allowed.
    a new GRANTED handoff, exclusion until release and subsequent acquisition
    of both locks. Check the independent control export throughout.
 
-The [QEMU bridge](../test/qemu/controller.go) uses the E51 provider in a
+The [QEMU bridge](../internal/fencehost/controller.go) uses the E51 provider in a
 separate disposable job. The manager owns transfer decisions. The adapter
 owns observations, term changes, hardware actions and launch admission.
 It serializes provider calls under a directory lock and conditionally

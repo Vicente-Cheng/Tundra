@@ -329,5 +329,5 @@ owner. The [policy tests](../internal/fencing/standard_test.go) exercise
 these decisions without touching a cluster.
 
 ```sh
-go test -race ./internal/fencing ./internal/recovery ./test/qemu
+go test -race ./internal/fencing ./internal/recovery ./internal/fencehost
 ```

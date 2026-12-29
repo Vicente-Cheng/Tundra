@@ -1,18 +1,16 @@
-// Package main implements a single-transfer fencing provider for the disposable
-// E48, E51 and E53 labs. Every invocation reloads the provider record and a separate journal
-// under the lab directory lock. It is not built into the controller.
-package main
+// Package fencehost serializes one infrastructure-owned transfer per directory.
+package fencehost
 
 import (
 	"context"
-	"errors"
+	"os"
 	"time"
 
 	"github.com/Vicente-Cheng/Tundra/internal/fencing"
 	"github.com/Vicente-Cheng/Tundra/internal/recovery"
 )
 
-// E51 freezes enrollment once. Its current transfer is resolved separately
+// Standard HA freezes enrollment once. Its current transfer is resolved separately
 // from the durable checkpoint, never from a caller-supplied approval.
 type journal struct {
 	Fence                  fencing.FenceRequest
@@ -34,6 +32,9 @@ type record struct {
 }
 
 type provider struct {
+	namespace      string
+	standard       bool
+	hook           func(context.Context, *os.File, string, fencing.Operation) error
 	dir            string
 	journalVersion string
 	state          record
@@ -54,7 +55,7 @@ func (p *provider) enroll(ctx context.Context, op fencing.Operation) error {
 		return err
 	}
 	p.state = record{Enrollment: op, Epoch: op.PreviousEpoch}
-	if op.ProviderID == "e51" {
+	if p.standard {
 		c, err := recovery.Begin(p.approved.Fence, p.approved.PlanDigest, p.approved.SpecDigest, time.Now())
 		if err != nil {
 			return err
@@ -104,7 +105,7 @@ func (p *provider) Fence(ctx context.Context, r fencing.FenceRequest) error {
 	p.state.InFlight = ""
 	p.state.Fence = &r
 	p.state.Status.Proof = fencing.Proof{
-		Operation: op, Epoch: p.state.Epoch, Ref: "qemu/fence/" + op.ID,
+		Operation: op, Epoch: p.state.Epoch, Ref: op.ProviderID + "/fence/" + op.ID,
 		ExpiresAt: r.Decision.ExpiresAt, SourceIsolated: true, DataExclusive: true, StateExclusive: true,
 	}
 	return p.save()
@@ -194,7 +195,7 @@ func (p *provider) GrantRecovery(ctx context.Context, r fencing.RecoveryRequest)
 	if r.Proof.ExpiresAt.Before(end) {
 		end = r.Proof.ExpiresAt
 	}
-	p.state.Status.Recovery = &fencing.Grant{Ref: "qemu/recovery/" + op.ID, Request: r, ExpiresAt: end}
+	p.state.Status.Recovery = &fencing.Grant{Ref: op.ProviderID + "/recovery/" + op.ID, Request: r, ExpiresAt: end}
 	return p.save()
 }
 
@@ -226,9 +227,4 @@ func (p *provider) admit(ctx context.Context, g fencing.Grant) error {
 	p.state.InFlight = ""
 	p.state.Attached = true
 	return p.save()
-}
-
-// Distinguish a rejected request from a failing test fixture or transport.
-func rejection(err error) bool {
-	return errors.Is(err, fencing.ErrConflict) || errors.Is(err, fencing.ErrDenied)
 }
