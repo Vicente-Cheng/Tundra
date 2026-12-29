@@ -35,3 +35,10 @@ class LatencyTests(unittest.TestCase):
         del self.decisions["Available"]
         with self.assertRaises(KeyError):
             latency.summary("E53", self.times, self.decisions)
+
+    def test_fast_detection_precedes_fence_proof_and_retirement(self):
+        self.times.update({"disk locks released": 10, "heartbeat expired": 200, "fence proof verified": 310})
+        self.assertNotIn("taint", latency.summary("E55", self.times, self.decisions))
+        self.times["fence proof verified"] = 150
+        with self.assertRaises(RuntimeError):
+            latency.summary("E55", self.times, self.decisions)
