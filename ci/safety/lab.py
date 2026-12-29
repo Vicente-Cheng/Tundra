@@ -1,6 +1,6 @@
 """E43 concurrent exports and lockd rotation. E44 live CSI recovery and handoff."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import os
 import select
 import subprocess
@@ -12,6 +12,7 @@ from agent import Agent
 from controller_ha import ControllerLab
 import fenced
 import faults
+import managed
 import ordinary
 import partition
 import provider
@@ -110,7 +111,7 @@ def multiple(policy, primary):
         run("sudo", "sysctl", "-w", f"{key}={previous}")
 
 
-def recover(policy, export, scenario, control=None):
+def recover(policy, export, scenario, control=None, tracked=False):
     k, address = export.k, export.address
 
     def holder(script):
@@ -128,6 +129,7 @@ def recover(policy, export, scenario, control=None):
     probe("busy")
     original = identity(export.uid)
     holder("touch /tmp/trace-heartbeats /tmp/checkpoint-0; until test -s /tmp/heartbeat-0.json; do sleep 1; done")
+    monitor = managed.observe(transfer, export, control) if tracked else nullcontext()
     if scenario == "restart":
         pod, = export.get("pods", "-l", f"storage.polr.io/export-uid={export.uid}")["items"]
         run(*k, "delete", "pod/" + pod["metadata"]["name"])
@@ -140,7 +142,8 @@ def recover(policy, export, scenario, control=None):
         ordinary.exercise(transfer, export, control, original)
         return
     elif scenario in ("standard", "controller"):
-        summary(takeover.exercise(transfer, export, control, original, probe))
+        with monitor:
+            summary(takeover.exercise(transfer, export, control, original, probe))
     elif scenario == "provider":
         provider.exercise(transfer, export, control, probe)
         return
@@ -162,8 +165,9 @@ def recover(policy, export, scenario, control=None):
         node = "server-b"
     else:
         mode = "E40" if scenario == "planned" else "E41"
-        subprocess.run([sys.executable, "-u", "lab28/ci/failover/transfer.py", export.uid, mode],
-                       check=True, env={**os.environ, "TUNDRA_RESET_STALE": str(scenario == "reset").lower()})
+        with monitor:
+            subprocess.run([sys.executable, "-u", "lab28/ci/failover/transfer.py", export.uid, mode],
+                           check=True, env={**os.environ, "TUNDRA_RESET_STALE": str(scenario == "reset").lower()})
         node = "server-b"
     require(identity(export.uid) == original, "CSI clients, mounts or export identity changed")
     if scenario not in ("heal", "standard", "controller"):
@@ -183,15 +187,23 @@ def main(scenario):
     require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "disposable lab required")
     isolated = ("controller", "standard", "ordinary", "provider", *fenced.PORTS, *faults.SCENARIOS, *partition.SCENARIOS)
     require(scenario in ("multi", "planned", "restart", "loss", "reset", *isolated), "unknown scenario")
+    tracked = os.environ.get("TUNDRA_TRACK_RECONNECTS") == "true"
+    require(not tracked or scenario in ("planned", "controller"), "invalid E62 scenario")
     policy = Agent(scenario == "multi")
     driver = ControllerLab() if scenario == "controller" else None
     try:
+        if tracked:
+            managed.expect()
         primary = Export(LAB, driver=driver)
+        if tracked:
+            managed.expect(primary)
         if scenario == "multi":
             multiple(policy, primary)
-        elif scenario in isolated:
+        elif tracked or scenario in isolated:
             with fenced.isolated_export() as control:
-                recover(policy, primary, scenario, control)
+                recover(policy, primary, scenario, control, tracked)
+            if tracked:
+                managed.expect(primary)
             if scenario == "ordinary":
                 result = ("E49 negative control reproduced unsafe ordinary startup. A CSI write completed "
                           "before grace ended and a fresh peer acquired both locks before release.")
@@ -209,6 +221,9 @@ def main(scenario):
         else:
             recover(policy, primary, scenario)
         primary.delete()
+        if tracked:
+            managed.expect()
+            summary("E62 verified discovery, reconnects to B, control socket isolation and both Service removals")
         policy.expect([], None)
     finally:
         if driver:

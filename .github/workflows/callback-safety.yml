@@ -12,6 +12,8 @@ on:
     paths:
       - .github/workflows/callback-safety.yml
       - ci/safety/**
+      - ci/state/reconnect.py
+      - ci/state/mitigation.py
       - test/qemu/**
       - internal/fencehost/**
       - cmd/tundra-fence/**
@@ -98,6 +100,9 @@ jobs:
             name: E44 / exporter restart
           - scenario: planned
             name: E44 / planned transfer
+          - scenario: planned
+            track: 'true'
+            name: E62 / managed reconnects during planned transfer
           - scenario: loss
             name: E44 / power loss without reset
           - scenario: reset
@@ -125,7 +130,8 @@ jobs:
             name: E53 / Standard HA with manager restart
           - scenario: controller
             manager: steady
-            name: E54 / Standard HA with steady manager
+            track: 'true'
+            name: E54 + E62 / Standard HA with steady manager and managed reconnects
           - scenario: ordinary
             name: E49 / negative control for ordinary startup with missing reclaims
     name: Agent / ${{ matrix.name }}
@@ -136,6 +142,7 @@ jobs:
       TUNDRA_EXPORTER_IMAGE: ${{ needs.image.outputs.exporter }}
       SCENARIO: ${{ matrix.scenario }}
       TUNDRA_MANAGER_MODE: ${{ matrix.manager }}
+      TUNDRA_TRACK_RECONNECTS: ${{ matrix.track }}
     steps: &lab
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -227,7 +234,7 @@ jobs:
           kubectl -n tundra-system logs ds/tundra-conntrack --tail=60 || true
           kubectl get endpointslices -A -o wide || true
           sudo nft list tables || true
-          for table in $(sudo nft list tables | awk '/^table ip tundra_cb_[a-f0-9]+$/ {print $3}'); do
+          for table in $(sudo nft list tables | awk '/^table ip tundra_(cb|auto)_[a-f0-9]+$/ {print $3}'); do
             sudo nft -n list table ip "$table" || true
           done
 
