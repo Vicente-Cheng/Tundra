@@ -21,3 +21,10 @@ conntrack:
     enabled: false
     ingressInterface: ""
     namespaces: []
+
+# Standard HA only. Enroll trusted writer namespaces and existing export UIDs.
+# Each entry configures one provider sidecar and one named Lease permission.
+heartbeat:
+  exports: []
+  # - namespace: storage
+  #   exportUID: "7c0c18fd-7627-46b0-a6e5-4790c2cbaad8"
