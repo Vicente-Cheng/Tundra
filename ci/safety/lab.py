@@ -15,6 +15,7 @@ import faults
 import ordinary
 import partition
 import provider
+import stability
 import takeover
 
 sys.path.insert(0, "ci/granted")
@@ -174,6 +175,8 @@ def recover(policy, export, scenario, control=None):
     probe("free")
     state(k, 0, 0, export.server)
     summary(f"{scenario} retained both original locks until release and verified a new callback")
+    if export.driver and export.driver.fast:
+        stability.record("cleanup", retained_until_release=True, callback_verified=True)
 
 
 def main(scenario):
@@ -215,4 +218,6 @@ def main(scenario):
 
 
 if __name__ == "__main__":
+    stability.record("preflight")
     main(sys.argv[1])
+    stability.record("complete")

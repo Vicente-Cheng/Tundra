@@ -93,7 +93,8 @@ def partition_check(t, driver, probe, work):
     with partition.disconnect(export.binding.pod):
         start = time.monotonic()
         wait(lambda: expired(driver), timeout=20, interval=0.2)
-        print(f"E55 API partition detected after {time.monotonic() - start:.3f} s, drops {partition.drops()}")
+        elapsed = time.monotonic() - start
+        print(f"E55 API partition detected after {elapsed:.3f} s, drops {partition.drops()}")
         returning.check_owner(work, "server-a")
         require(t.source_node() == (uid, "True") and fenced.pin(export) == pins
                 and partition.only_backend(export, export.binding, "server-a"), "live A changed")
@@ -107,6 +108,7 @@ def partition_check(t, driver, probe, work):
     require(export.snapshot() == (export.binding, "server-a") and old["metadata"]["uid"] == driver.source_uid,
             "partition replaced the writer")
     print("E55 same writer recovered after API partition without a transfer")
+    return elapsed * 1000
 
 
 def inject_loss(t, driver, directory, op):
