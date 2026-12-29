@@ -45,7 +45,13 @@ func (p *provider) loadCluster(ctx context.Context, action string) error {
 		return fencing.ErrConflict
 	}
 	p.journalVersion = meta.ResourceVersion
-	if _, pending := j.Data["observation.json"]; pending {
+	if raw, pending := j.Data["observation.json"]; pending {
+		if action == supervise {
+			var obs observation
+			if json.Unmarshal([]byte(raw), &obs) == nil && obs.Version == p.state.Coordinator.Version && obs.fresh() {
+				return errWait
+			}
+		}
 		return fencing.ErrConflict
 	}
 	raw, exists := j.Data["checkpoint.json"]
@@ -121,9 +127,13 @@ func (p *provider) commitProviderStep(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	return p.patchJournal(ctx, map[string]any{"checkpoint.json": string(checkpoint), "serving.json": nil})
+}
+
+func (p *provider) patchJournal(ctx context.Context, data map[string]any) error {
 	patch, err := json.Marshal(map[string]any{
 		"metadata": map[string]string{"uid": p.approved.JournalUID, "resourceVersion": p.journalVersion},
-		"data":     map[string]any{"checkpoint.json": string(checkpoint), "serving.json": nil},
+		"data":     data,
 	})
 	if err != nil {
 		return err

@@ -41,6 +41,13 @@ func Run(dir, adapter, namespace, action string, input []byte) error {
 	default:
 		return fencing.ErrDenied
 	}
+	return withAuthority(dir, adapter, namespace, func() error {
+		return runLocked(dir, adapter, namespace, action, input)
+	})
+}
+
+// Keep the supervisor and one-shot CLI mutually exclusive, even between polls.
+func withAuthority(dir, adapter, namespace string, run func() error) error {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || !filepath.IsAbs(adapter) ||
 		len(validation.IsDNS1123Label(namespace)) != 0 {
 		return fencing.ErrDenied
@@ -59,12 +66,27 @@ func Run(dir, adapter, namespace, action string, input []byte) error {
 			return fencing.ErrDenied
 		}
 	}
+	lock, err := os.OpenFile(filepath.Join(dir, ".authority.lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return err
+	}
+	return run()
+}
+
+func runLocked(dir, adapter, namespace, action string, input []byte) error {
 	root, err := os.Open(filepath.Dir(dir))
 	if err != nil {
 		return err
 	}
 	defer func() { _ = root.Close() }()
 	if err := syscall.Flock(int(root.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if action == supervise && err == syscall.EWOULDBLOCK {
+			return errWait
+		}
 		return err
 	}
 	s := &site{root: root, adapter: adapter}

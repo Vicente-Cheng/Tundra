@@ -128,13 +128,23 @@ func (p *provider) execute(action string, input []byte, id string) error {
 	p.hardware = func(ctx context.Context, action string, op fencing.Operation) error {
 		return p.hook(ctx, dir, action, op)
 	}
+	supervised := action == supervise && p.site != nil
 	if err := read(filepath.Join(p.dir, "journal.json"), &p.approved); err != nil {
+		if supervised && errors.Is(err, os.ErrNotExist) {
+			if _, statErr := os.Lstat(filepath.Join(p.dir, filename)); errors.Is(statErr, os.ErrNotExist) {
+				return errWait
+			}
+		}
 		return err
 	}
 	if (id != "" && p.approved.Fence.Operation.ProviderID != id) || p.standard != (p.approved.SpecDigest != "") {
 		return fencing.ErrDenied
 	}
 	err = read(filepath.Join(p.dir, filename), &p.state)
+	if supervised && errors.Is(err, os.ErrNotExist) {
+		// checkOwner and loadCluster must both confirm a new enrollment.
+		action = "enroll"
+	}
 	if action == "enroll" {
 		if !errors.Is(err, os.ErrNotExist) {
 			return errors.New("provider record already exists or is unreadable")
@@ -161,6 +171,12 @@ func (p *provider) execute(action string, input []byte, id string) error {
 		}
 	} else if p.approved.JournalUID != "" {
 		return fencing.ErrDenied
+	}
+	if supervised {
+		if action == "enroll" {
+			return progress("enroll", p.enroll(ctx, p.approved.Fence.Operation))
+		}
+		return p.step(ctx)
 	}
 	return p.invoke(ctx, action, input)
 }
