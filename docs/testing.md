@@ -791,9 +791,11 @@ A and an unscheduled, gated Pod on B. No exporter Deployment is allowed.
    a new GRANTED handoff, exclusion until release and subsequent acquisition
    of both locks. Check the independent control export throughout.
 
-The [QEMU bridge](../internal/fencehost/controller.go) uses the E51 provider in a
-separate disposable job. The manager owns transfer decisions. The adapter
-owns observations, term changes, hardware actions and launch admission.
+E53, E54 and the E55 matrix use the [external fencing host](fencing-host.md)
+with the [QEMU adapter](../ci/safety/fence_adapter.py). The supervisor
+registers A and both backing IDs before the initial serving assertion.
+Each command uses a new host process. The manager owns transfer decisions.
+The adapter owns observations, term changes, hardware actions and launch admission.
 It serializes provider calls under a directory lock and conditionally
 patches the ConfigMap using its UID and resource version. A conflicting
 write stops the experiment. The runner, API server and provider storage

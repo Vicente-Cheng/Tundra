@@ -2,8 +2,8 @@
 
 **Experimental and disabled by default.** The NFSExport controller can
 coordinate a single Standard HA transfer with a trusted infrastructure
-provider. No provider ships with Tundra. The QEMU adapter runs only in the
-disposable test lab.
+provider. The optional [external fencing host](fencing-host.md) requires
+a trusted site adapter. The QEMU adapter runs only in the disposable lab.
 
 Standard HA aims to restore one serving writer on the original data and
 state volumes. It relies on normal NFSv3 grace and client reclaim. An
