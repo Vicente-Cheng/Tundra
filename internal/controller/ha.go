@@ -10,6 +10,7 @@ import (
 	api "github.com/Vicente-Cheng/Tundra/api/v1alpha1"
 	"github.com/Vicente-Cheng/Tundra/internal/fencing"
 	"github.com/Vicente-Cheng/Tundra/internal/recovery"
+	coordination "k8s.io/api/coordination/v1"
 	core "k8s.io/api/core/v1"
 	discovery "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -129,11 +130,42 @@ func (r *NFSExportReconciler) reconcileHA(ctx context.Context, e *api.NFSExport,
 		(exists && (live.PodUID != c.Transfer.Operation.Successor.PodUID || live.RunID != c.Transfer.RunID)) {
 		return nil, "HAWriterPending", "Waiting for current provider confirmation of the serving writer", nil
 	}
+	if e.Spec.FastFailureDetection {
+		reason, message, err := r.checkHeartbeat(ctx, key, h, live.PodUID)
+		if reason != "" || err != nil {
+			return nil, reason, message, err
+		}
+	}
 	ready, err := r.writerReady(ctx, svc, live)
 	if err != nil || !ready || !fresh(live.ObservedAt, time.Now()) {
 		return nil, "EndpointPending", "Waiting for the single enrolled Service backend", err
 	}
 	return &api.Endpoint{Server: svc.Spec.ClusterIP, Share: e.Spec.ExportPath, MountOptions: []string{"nfsvers=3", "tcp"}}, "Available", "Provider writer and Service endpoint are ready", nil
+}
+
+// A missing, replaced or malformed Lease is not evidence of a missed
+// renewal by the enrolled writer. No Lease state can authorize a transfer.
+func (r *NFSExportReconciler) checkHeartbeat(ctx context.Context, key client.ObjectKey, h *api.HAStatus, podUID string) (string, string, error) {
+	const duration = 7 * time.Second
+	var lease coordination.Lease
+	if err := r.Reader.Get(ctx, key, &lease); err != nil {
+		return "HALeaseMissing", "Waiting for the provider heartbeat Lease", client.IgnoreNotFound(err)
+	}
+	uid, spec := string(lease.UID), lease.Spec
+	now := time.Now()
+	if uid == "" || (h.LeaseUID != "" && h.LeaseUID != uid) || !lease.DeletionTimestamp.IsZero() ||
+		ptr.Deref(spec.HolderIdentity, "") != podUID || ptr.Deref(spec.LeaseDurationSeconds, 0) != int32(duration/time.Second) ||
+		spec.RenewTime == nil || spec.RenewTime.IsZero() || spec.RenewTime.After(now) {
+		return "HALeaseInvalid", "Check the pinned Lease, writer identity, duration and renewal time", nil
+	}
+	if now.Sub(spec.RenewTime.Time) >= duration {
+		if h.LeaseUID == "" {
+			return "HALeasePending", "Waiting for the first fresh writer heartbeat", nil
+		}
+		return "HAHeartbeatExpired", "Writer heartbeat expired. Verify the source and obtain independent fencing proof before takeover.", nil
+	}
+	h.LeaseUID = uid
+	return "", "", nil
 }
 
 func bindingDigest(t fencing.StandardTransfer) string {

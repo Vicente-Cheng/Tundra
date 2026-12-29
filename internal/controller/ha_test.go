@@ -12,6 +12,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	app "k8s.io/api/apps/v1"
+	coordination "k8s.io/api/coordination/v1"
 	core "k8s.io/api/core/v1"
 	discovery "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -122,6 +123,52 @@ var _ = Describe("Standard HA reconciliation", func() {
 		tenant = &core.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: journal.Name, Namespace: namespace}}
 		Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
 		step("HAJournalChanged")
+	})
+	It("reports only an expired pinned heartbeat and never starts a transfer", func() {
+		e = standardExport(e.Spec.Source.PersistentVolumeClaim.ClaimName)
+		e.Spec.FastFailureDetection = true
+		Expect(k8sClient.Create(ctx, e)).To(Succeed())
+		journal.Name = journalPrefix + string(e.UID)
+		prepare()
+		live := serving{ExportUID: string(e.UID), Generation: e.Generation, ServiceUID: string(svc.UID),
+			PodUID: "source", ContainerID: "container", RunID: "run", ObservedAt: time.Now()}
+		journal.Data = map[string]string{servingKey: encode(live)}
+		Expect(k8sClient.Update(ctx, journal)).To(Succeed())
+		lease := &coordination.Lease{ObjectMeta: metav1.ObjectMeta{Name: journal.Name, Namespace: namespace},
+			Spec: coordination.LeaseSpec{HolderIdentity: ptr.To(live.PodUID), LeaseDurationSeconds: ptr.To(int32(7)),
+				RenewTime: ptr.To(metav1.NewMicroTime(time.Now().Add(-8 * time.Second)))}}
+		tenant := lease.DeepCopy()
+		tenant.Namespace = e.Namespace
+		Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+		step("HALeaseMissing")
+		Expect(k8sClient.Create(ctx, lease)).To(Succeed())
+		step("HALeasePending")
+		Expect(e.Status.HA.LeaseUID).To(BeEmpty())
+		update := func(ago time.Duration, holder string, duration int32, reason string) {
+			GinkgoHelper()
+			lease.Spec.HolderIdentity = &holder
+			lease.Spec.LeaseDurationSeconds = &duration
+			lease.Spec.RenewTime = ptr.To(metav1.NewMicroTime(time.Now().Add(-ago)))
+			Expect(k8sClient.Update(ctx, lease)).To(Succeed())
+			step(reason)
+			Expect(e.Status.HA.OperationID).To(BeEmpty())
+		}
+		update(0, live.PodUID, 7, "EndpointPending")
+		pinned := string(lease.UID)
+		Expect(e.Status.HA.LeaseUID).To(Equal(pinned))
+		update(8*time.Second, live.PodUID, 7, "HAHeartbeatExpired")
+		update(8*time.Second, "other", 7, "HALeaseInvalid")
+		update(0, live.PodUID, 70, "HALeaseInvalid")
+		update(-time.Minute, live.PodUID, 7, "HALeaseInvalid")
+		update(0, live.PodUID, 7, "EndpointPending")
+		Expect(k8sClient.Delete(ctx, lease)).To(Succeed())
+		step("HALeaseMissing")
+		lease.ObjectMeta = metav1.ObjectMeta{Name: journal.Name, Namespace: namespace}
+		Expect(k8sClient.Create(ctx, lease)).To(Succeed())
+		step("HALeaseInvalid")
+		Expect(e.Status.HA.LeaseUID).To(Equal(pinned))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(journal), journal)).To(Succeed())
+		Expect(journal.Data).To(Equal(map[string]string{servingKey: encode(live)}))
 	})
 	It("rejects stale evidence, a competing write and deadline extension", func() {
 		prepare()
