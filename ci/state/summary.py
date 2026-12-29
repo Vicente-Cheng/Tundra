@@ -1,10 +1,11 @@
-"""Compare E58/E59 latency only across fully verified pairs in one attempt."""
+"""Compare backend and policy latency across verified pairs within one attempt."""
 
 import json
 import math
 import os
 from pathlib import Path
 
+import mitigation
 import reconnect
 from backend import BACKENDS, CASES
 from trials import identity, plan
@@ -24,7 +25,7 @@ def validate(row, cell):
     case, mode = cell["scenario"], cell["backend"]
     if row["stage"] != "complete":
         raise Incomplete(row["stage"])
-    if type(row["verified_exports"]) is not int or row["verified_exports"] != (2 if case == "multi" else 1):
+    if type(row["verified_exports"]) is not int or row["verified_exports"] != (2 if case in mitigation.CASES else 1):
         raise ValueError("missing lock checks")
     if case == "partition":
         if row["drops"] <= 0 or row["frozen"] != int(mode == "secret"):
@@ -43,8 +44,8 @@ def validate(row, cell):
         raise ValueError("invalid measurement")
     if case in reconnect.CASES:
         trace = row["transport"]
-        if case == "multi" and not trace["control_gap_ms"] > 0:
-            raise ValueError("missing control heartbeat")
+        if case in mitigation.CASES:
+            mitigation.verify(case, trace)
         row["timing"] = reconnect.analyze(trace, row["first_ms"])
 
 
@@ -82,6 +83,41 @@ def transport(rows):
                f"{seconds(timing['new_syn_ms'])} | {seconds(timing['connected_ms'])} | {seconds(row['first_ms'])} | "
                f"{seconds(trace['fsync_ms'])} | {write['extra']} / {write['timeouts']} | "
                f"{seconds(write['queue_ms'])} / {seconds(write['rtt_ms'])} | {seconds(trace.get('control_gap_ms'))} |")
+
+
+def comparison(valid, trials):
+    yield "### E61 · Multi-Service SYN_SENT policy"
+    yield ""
+    yield "Only matched baseline and scoped trials for the same backend contribute. Times are seconds."
+    yield "Pending counts trials with an old-Pod SYN_SENT sample. TTL is its largest observed remaining lifetime."
+    yield "Late counts trials with a matched old-Pod SYN after the new endpoint was observed."
+    yield ""
+    yield ("| State | Policy | Pairs | Pending | Max TTL | Late | I/O ≥30 s | First I/O p50 / p95 / max | "
+           "Peak fsync p50 / p95 / max | Max control gap |")
+    yield "| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- | ---: |"
+    notes = []
+    for mode in BACKENDS:
+        paired = [i for i in range(1, int(trials) + 1)
+                  if all((case, i, mode) in valid for case in mitigation.CASES)]
+        for case in mitigation.CASES:
+            rows = [valid[case, i, mode] for i in paired]
+            traces = [r["transport"] for r in rows]
+            ttl = [t["pending_s"][t["old"][1]] for t in traces if t["old"][1] in t["pending_s"]]
+            late = sum(r["timing"]["late_syn"] > 0 for r in rows)
+            slow = sum(r["first_ms"] >= 30000 for r in rows)
+            first = distribution([r["first_ms"] for r in rows])
+            sync = distribution([t["fsync_ms"] for t in traces])
+            gap = f"{max(t['control_gap_ms'] for t in traces) / 1000:.2f}" if traces else "-"
+            label = "120 s default" if case == "multi" else "5 s scoped"
+            yield (f"| {mode} | {label} | {len(rows)}/{trials} | {len(ttl)} | {max(ttl, default='-')} | "
+                   f"{late} | {slow} | {first} | {sync} | {gap} |")
+            if case == "multi" and not any(r["timing"]["late_syn"] and r["first_ms"] >= 30000 for r in rows):
+                notes.append(f"{mode}: no baseline stall with a late SYN")
+            if case == "multi-scoped" and not ttl:
+                notes.append(f"{mode}: no scoped old-Pod SYN_SENT sample")
+    for note in notes:
+        yield ""
+        yield f"Inconclusive for mitigation ({note})."
 
 
 def report(root, trials):
@@ -128,7 +164,7 @@ def report(root, trials):
             rows = [valid[case, i, mode] for i in paired] if case != "partition" else []
             stats = [distribution([r[k] for r in rows]) for k in METRICS]
             lines.append(f"| {case} | {mode} | {count}/{len(planned)} | {len(paired)} | " + " | ".join(stats) + " |")
-    lines.extend(["", *transport(valid)])
+    lines.extend(["", *comparison(valid, trials), "", *transport(valid)])
     return "\n".join(lines + ["", "### Individual trials", ""] + details), len(valid) == len(cells) and not extra
 
 

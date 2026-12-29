@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       trials:
-        description: Trials per backend for kill, planned and multi (1 runs only E58)
+        description: Trials per backend for kill, planned, multi and multi-scoped
         type: choice
         default: '5'
         options: ['1', '5', '10', '20']
@@ -15,6 +15,8 @@ on:
       - ci/nlm/*.yaml
       - ci/nlm/locks.py
       - ci/recovery/io_probe.py
+      - ci/recovery/check_scope.py
+      - examples/conntrack/nfs_timeout.py
       - ci/failover/**
       - ci/safety/fixture.py
       - ci/safety/fenced.py
@@ -88,6 +90,9 @@ jobs:
               'sudo apt-get -o Acquire::Retries=3 install -y -qq conntrack iptables'
           done
           ci/failover/storage.sh
+      - name: Check SYN_SENT lifetimes in an isolated network namespace
+        if: matrix.scenario == 'multi' || matrix.scenario == 'multi-scoped'
+        run: sudo -n unshare --net env PYTHONPATH="$PWD/examples/conntrack" python3 -B ci/recovery/check_scope.py
       - name: Verify original CSI mounts, locks and I/O
         run: python3 -Bu ci/state/run.py
       - name: Save trial evidence

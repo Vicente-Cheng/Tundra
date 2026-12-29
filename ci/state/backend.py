@@ -6,9 +6,11 @@ import re
 
 import yaml
 
+import mitigation
+
 STATE = "nlm-state"
 BACKENDS = ("pvc", "secret")
-CASES = ("delete", "kill", "planned", "power", "partition", "multi")
+CASES = ("delete", "kill", "planned", "power", "partition", *mitigation.CASES)
 
 
 def access(namespace):
