@@ -42,6 +42,7 @@ func init() {
 
 // nolint:gocyclo
 func main() {
+	heartbeat := flag.Bool("heartbeat", false, "Renew the writer Lease from a Standard HA exporter Pod.")
 	var agentID string
 	flag.StringVar(&agentID, "conntrack-agent", "", "Run the node conntrack agent for this release ID.")
 	var callbacks conntrack.CallbackConfig
@@ -82,6 +83,17 @@ func main() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+	if *heartbeat {
+		if agentID != "" || haNamespace != "" || enableLeaderElection {
+			setupLog.Error(nil, "Heartbeat cannot run with controller or node agent flags")
+			os.Exit(1)
+		}
+		if err := runHeartbeat(ctrl.SetupSignalHandler()); err != nil {
+			setupLog.Error(err, "Heartbeat failed")
+			os.Exit(1)
+		}
+		return
+	}
 	if haNamespace != "" && !enableLeaderElection {
 		setupLog.Error(nil, "Standard HA requires leader election")
 		os.Exit(1)

@@ -9,6 +9,7 @@ import (
 
 	api "github.com/Vicente-Cheng/Tundra/api/v1alpha1"
 	"github.com/Vicente-Cheng/Tundra/internal/fencing"
+	"github.com/Vicente-Cheng/Tundra/internal/heartbeat"
 	"github.com/Vicente-Cheng/Tundra/internal/recovery"
 	coordination "k8s.io/api/coordination/v1"
 	core "k8s.io/api/core/v1"
@@ -146,7 +147,7 @@ func (r *NFSExportReconciler) reconcileHA(ctx context.Context, e *api.NFSExport,
 // A missing, replaced or malformed Lease is not evidence of a missed
 // renewal by the enrolled writer. No Lease state can authorize a transfer.
 func (r *NFSExportReconciler) checkHeartbeat(ctx context.Context, key client.ObjectKey, h *api.HAStatus, podUID string) (string, string, error) {
-	const duration = 7 * time.Second
+	const duration = heartbeat.LeaseSeconds * time.Second
 	var lease coordination.Lease
 	if err := r.Reader.Get(ctx, key, &lease); err != nil {
 		return "HALeaseMissing", "Waiting for the provider heartbeat Lease", client.IgnoreNotFound(err)
@@ -154,7 +155,7 @@ func (r *NFSExportReconciler) checkHeartbeat(ctx context.Context, key client.Obj
 	uid, spec := string(lease.UID), lease.Spec
 	now := time.Now()
 	if uid == "" || (h.LeaseUID != "" && h.LeaseUID != uid) || !lease.DeletionTimestamp.IsZero() ||
-		ptr.Deref(spec.HolderIdentity, "") != podUID || ptr.Deref(spec.LeaseDurationSeconds, 0) != int32(duration/time.Second) ||
+		ptr.Deref(spec.HolderIdentity, "") != podUID || ptr.Deref(spec.LeaseDurationSeconds, 0) != heartbeat.LeaseSeconds ||
 		spec.RenewTime == nil || spec.RenewTime.IsZero() || spec.RenewTime.After(now) {
 		return "HALeaseInvalid", "Check the pinned Lease, writer identity, duration and renewal time", nil
 	}
