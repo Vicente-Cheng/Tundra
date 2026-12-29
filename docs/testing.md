@@ -20,9 +20,11 @@ as a separate release using a verified archive and digest-pinned images. It runs
 [static CSI example](../examples/nfs-csi/) before the direct mount tests
 because E13 uninstalls Tundra. The driver stays on the disposable VM.
 
-Each run resolves `ghcr.io/polrstorage/arcticwolf:head` once and records the
-digest in `bin/e2e-logs/image.txt`. All tests use that digest and a controller
-built from the current checkout. If a run fails, download the `e2e-nfs`
+Development runs resolve `ghcr.io/polrstorage/arcticwolf:head` once by
+default. Tag builds use the [verified release pin](releases.md#select-the-arcticwolf-release).
+The source build records the digest-qualified reference in
+`bin/e2e-logs/image.txt` and tests it with the current controller.
+If a run fails, download the `e2e-nfs`
 artifact from GitHub Actions for NFSExport status, events, and Pod logs.
 
 | Tests | What they verify |

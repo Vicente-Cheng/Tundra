@@ -14,6 +14,30 @@ back by digest to verify its image ID. Only the publish job has
 | Push a version tag such as `v1.2.3` or `v1.2.3-rc.1` | The matching version tag only |
 | Pull request | Test publication against a temporary registry on the runner. No GHCR push. |
 
+## Select the ArcticWolf release
+
+For Tundra release candidates and stable tags, commit the upstream stable
+version and manifest digest together in [ci/arcticwolf-release](../ci/arcticwolf-release).
+Use exactly one line with a space between the two fields. Review any change
+to this pair before tagging Tundra. To check a proposed version, inspect
+the public image and compare its top-level `Digest` with the reviewed pin.
+
+```sh
+docker buildx imagetools inspect ghcr.io/polrstorage/arcticwolf:v0.1.0
+ci/release-exporter.sh verify
+```
+
+The second command prints the digest-qualified reference used by release
+tests. A missing tag, registry error or digest mismatch stops the release
+before publication. If the upstream tag has moved, investigate the change
+and qualify the intended digest before creating a new Tundra tag. Keep the
+same pin when promoting a tested candidate.
+
+PR and main NFS tests continue to follow `head`. The PR publication
+rehearsal checks that the pinned manifest is accessible and tests the OCI
+chart with that digest. It can run before the upstream stable tag exists.
+The rehearsal does not establish that the stable tag matches the pin.
+
 ## Publish a release
 
 A maintainer chooses the version and pushes a **new Git tag** on a tested
@@ -37,8 +61,9 @@ existing release does not trigger another run.
 
 For the command-line example, [CI](../.github/workflows/ci.yml) performs these steps.
 
-1. Run the controller, lint, Helm and single-node NFS checks. The release
-   uses the ArcticWolf digest resolved from `head` for this run.
+1. Run controller, lint and Helm checks. Verify the ArcticWolf tag against
+   the committed pin, use its digest for the single-node NFS tests and
+   check the recorded test image against the pin before pushing either package.
 2. Publish the tested controller as `ghcr.io/vicente-cheng/tundra-controller:v0.1.0-rc.1`
    and verify its digest. The `head` tag stays unchanged.
 3. Stage a copy of the chart with version `0.1.0-rc.1`, appVersion
@@ -46,7 +71,7 @@ For the command-line example, [CI](../.github/workflows/ci.yml) performs these s
    push to `oci://ghcr.io/vicente-cheng/charts`, then pull
    `charts/tundra` back and compare the archive. The source chart is unchanged.
 4. Create a GitHub prerelease with generated notes, the install command,
-   both image references, `tundra-0.1.0-rc.1.tgz` and `SHA256SUMS`.
+   the ArcticWolf version, both image references, `tundra-0.1.0-rc.1.tgz` and `SHA256SUMS`.
    Stable tags follow the same process without the prerelease flag.
 
 If GitHub already has a published release for the tag, CI preserves its
