@@ -39,8 +39,8 @@ version while these exports exist.
    controls. Protect both volumes from alternate writers, including on
    export deletion. The provider must enforce mount admission separately.
 2. Set Helm `controller.standardHA=true` to use the release namespace for
-   provider journals. The manager requires leader election. The chart
-   adds no RBAC and installs no storage, client or fencing adapter.
+   provider journals. The manager requires leader election. This switch
+   alone adds no RBAC. The chart installs no storage, client or fencing adapter.
 3. Create a **new** locking export with the following spec. Omission of
    `haMode` selects `Disabled`. The API rejects switching modes in place.
 
@@ -101,34 +101,66 @@ storage. The controller does not modify the Service selector on expiry.
 
 #### Tundra heartbeat sidecar
 
-The Tundra controller image also runs as a native Kubernetes sidecar
-with `--heartbeat`. Use nodes that support restartable init containers
-(stable in Kubernetes 1.33). The [E55 lab](testing.md#fast-failure-detection) uses
-the [Pod spec fragment](../examples/standard-ha/heartbeat.yaml) for both
-writers. The provider constructs these Pods and owns the Lease lifecycle.
-The Helm chart does not create writer Pods or grant sidecar permissions.
+The controller image can run as a native sidecar with `--heartbeat`.
+Use Kubernetes 1.33 or later for stable restartable init containers.
+The trusted provider builds both writer Pods and owns the Lease lifecycle.
+Helm only provisions per-export identities and configuration. Ordinary
+exports and installations with an empty `heartbeat.exports` list are unchanged.
 
-1. Create the Lease before constructing either Pod. Keep it unassigned
-   until a writer is admitted. Record the Lease UID from the API response.
-2. Create a dedicated ServiceAccount for this export in the writer
-   namespace. Bind it to a Role in the release namespace with only
-   `patch` on `coordination.k8s.io` resource `leases` and
-   `resourceNames: ["tundra-ha-<export UID>"]`. Restrict who can use the
-   account or modify Pods. This Role limits which Lease can be patched.
-   Kubernetes RBAC cannot restrict individual fields within it.
-3. Substitute `HEARTBEAT_ACCOUNT`, `TUNDRA_IMAGE`, `LEASE_NAMESPACE`,
-   `EXPORT_UID` and `LEASE_UID` in the fragment. Use the same immutable
-   image as the controller. Append its volume and restartable init
-   container to the provider's Pod spec after the routing delay. Include
-   them in the approved workload digest. Keep the writer's restart policy
-   at `Never` and disable automatic token mounts. Only the sidecar mounts
-   the projected API token and CA. It has no access to the export volumes
-   or handle key through its volume mounts.
-4. Assign the admitted Pod UID as the holder and clear any previous
-   renewal atomically. Wait for a fresh renewal before publication. The
-   sidecar reads its own UID from the Downward API and checks the Lease
-   UID, holder and duration in one JSON Patch that writes only
-   `spec.renewTime`. It never creates a Lease or takes over ownership.
+**Enroll the export.** Use a trusted writer namespace. Anyone able to
+create Pods there may be able to use the writer account. Restrict Pod
+creation, mutation and access to ServiceAccount tokens. Keep the release
+namespace protected, including the image configuration. Pin the controller
+image and arrange pull credentials separately in each writer namespace.
+
+After creating the Standard export with fast detection enabled, verify
+its UID against the provider enrollment. The following example assumes
+a release named `tundra` with one enrolled export and an existing writer
+namespace. Supply the **entire list** on upgrade. Helm replaces arrays.
+
+```sh
+uid=$(kubectl -n storage get nfsexport shared-files -o jsonpath='{.metadata.uid}')
+helm upgrade tundra charts/tundra -n tundra-system --reuse-values \
+  --set controller.standardHA=true \
+  --set-json "heartbeat.exports=[{\"namespace\":\"storage\",\"exportUID\":\"$uid\"}]"
+```
+
+The chart creates `tundra-heartbeat-<export UID>` as a ServiceAccount in
+the writer namespace and as a ConfigMap, Role and RoleBinding in the
+release namespace. The Role grants only `patch` on the named
+`tundra-ha-<export UID>` Lease. Kubernetes RBAC cannot restrict which
+fields the account can patch. The manager receives no new privileges.
+Remove the entry only after retiring both writers safely. Recreating an
+export requires a new enrollment even if its name stays the same.
+
+**Prepare the writer.** Create the seven-second Lease without a holder
+before constructing the first Pod. Record the Lease UID from the create
+response and keep it through failover. Use the [Go provider package](../pkg/provider/heartbeat.go)
+or the following offline renderer. Supply the provider's pinned UIDs,
+the live objects and a new provider-owned Pod manifest in `writer.json`.
+The Pod must specify the export namespace, a single `arcticwolf` container,
+`restartPolicy: Never` and no ServiceAccount or automatic token mount.
+
+```sh
+go build -o bin/render-heartbeat ./cmd/render-heartbeat
+kubectl -n storage get nfsexport shared-files -o json > export.json
+kubectl -n tundra-system get lease "tundra-ha-$uid" -o json > lease.json
+kubectl -n tundra-system get configmap "tundra-heartbeat-$uid" -o json > config.json
+jq -n --slurpfile e export.json --slurpfile l lease.json --slurpfile c config.json \
+  --slurpfile w writer.json '{export:$e[0], lease:$l[0], config:$c[0], writer:$w[0]}' |
+  bin/render-heartbeat --release-namespace=tundra-system --export-uid="$uid" \
+    --lease-uid="${lease_uid:?supply the pinned Lease UID}" > candidate.json
+```
+
+Render before workload approval and include the resulting spec in the
+approved digest. The renderer appends the sidecar after any routing delay,
+preserves storage and scheduling gates, and mounts the projected token
+and CA only in the sidecar. The provider must still validate the full
+workload and enforce independent fencing and admission. Assign the
+admitted Pod UID as holder and clear the previous renewal atomically.
+Require a fresh renewal before publication. The sidecar reads its Pod UID
+from the Downward API and tests the Lease UID, holder and duration in one
+JSON Patch that writes only `spec.renewTime`.
 
 The sidecar checks local TCP listeners on `127.0.0.1:2049` and
 `127.0.0.1:4045` every three seconds. Each attempt, including the API

@@ -826,8 +826,13 @@ runners cannot establish the cost of a restart or a recovery guarantee.
 E55 repeats the E54 steady-manager test with `spec.fastFailureDetection`
 enabled. Both guests import the manager image from this build. The
 [Go heartbeat agent](../internal/heartbeat/agent.go) runs in the writer
-Pod as a [native sidecar](../examples/standard-ha/heartbeat.yaml). E55
-checks for a running sidecar and a fresh renewal on each writer. Only the
+Pod as a [native sidecar](standard-ha.md#tundra-heartbeat-sidecar). E55
+enrolls the export with Helm and impersonates the writer account to verify
+patch access to its Lease and denial for another Lease and the journal.
+The [provider renderer](../cmd/render-heartbeat/main.go) prepares both
+writers from live objects. The lab overrides the API address before
+approval so the partition reaches the sidecar. E55 checks for a running
+sidecar and a fresh renewal on each writer. Only the
 sidecar receives a projected token for the named Lease. The API partition
 covers the guest and the exact writer Pod IP so it also works when the
 network preserves the Pod source address.
