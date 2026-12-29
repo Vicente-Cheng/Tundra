@@ -43,22 +43,26 @@ func (p *provider) save() error {
 		}
 		p.state.Checksum = sum
 	}
-	tmp, err := os.CreateTemp(p.dir, ".pending-*")
+	return saveFile(p.dir, filename, p.state)
+}
+
+func saveFile(dir, name string, state any) error {
+	tmp, err := os.CreateTemp(dir, ".pending-*")
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
-	err = json.NewEncoder(tmp).Encode(p.state)
+	err = json.NewEncoder(tmp).Encode(state)
 	if err == nil {
 		err = tmp.Sync()
 	}
 	if err = errors.Join(err, tmp.Close()); err != nil {
 		return err
 	}
-	if err = os.Rename(tmp.Name(), filepath.Join(p.dir, filename)); err != nil {
+	if err = os.Rename(tmp.Name(), filepath.Join(dir, name)); err != nil {
 		return err
 	}
-	d, err := os.Open(p.dir)
+	d, err := os.Open(dir)
 	if err != nil {
 		return err
 	}
@@ -127,7 +131,7 @@ func (p *provider) execute(action string, input []byte, id string) error {
 	if err := read(filepath.Join(p.dir, "journal.json"), &p.approved); err != nil {
 		return err
 	}
-	if p.approved.Fence.Operation.ProviderID != id || p.standard != (p.approved.SpecDigest != "") {
+	if (id != "" && p.approved.Fence.Operation.ProviderID != id) || p.standard != (p.approved.SpecDigest != "") {
 		return fencing.ErrDenied
 	}
 	err = read(filepath.Join(p.dir, filename), &p.state)
@@ -143,6 +147,11 @@ func (p *provider) execute(action string, input []byte, id string) error {
 		}
 	} else if p.state.Coordinator != nil {
 		return fencing.ErrConflict
+	}
+	if p.site != nil {
+		if err := p.checkOwner(action); err != nil {
+			return err
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
