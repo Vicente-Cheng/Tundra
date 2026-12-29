@@ -2,15 +2,13 @@
 
 import json
 import os
-from pathlib import Path
-from string import Template
+import subprocess
 import time
-
-import yaml
 
 import fenced
 from fixture import LAB, require, run, wait
 import partition
+import qemu
 import returning
 from standard import GATE, POD, check_source, unexpired
 
@@ -18,21 +16,24 @@ SYSTEM = ("kubectl", "-n", "tundra-system")
 EXPORT = "nfsexport/shared-files"
 
 
+def check_access(uid):
+    account = f"system:serviceaccount:{LAB}:tundra-heartbeat-{uid}"
+    for resource, allowed in (("leases.coordination.k8s.io/tundra-ha-" + uid, True),
+                              ("leases.coordination.k8s.io/another-export", False),
+                              ("configmaps/tundra-ha-" + uid, False)):
+        result = subprocess.run([*SYSTEM, "auth", "can-i", "patch", resource, "--as", account],
+                                text=True, stdout=subprocess.PIPE, timeout=15)
+        expected = (0, "yes") if allowed else (1, "no")
+        require((result.returncode, result.stdout.strip()) == expected, f"unexpected access for {resource}")
+    print("E55 verified heartbeat Lease access and denial for another Lease and the journal", flush=True)
+
+
 def prepare(driver):
-    name = driver.name
-    meta = {"name": name}
-    # The writer account lives in the writer namespace. Its only grant
-    # in the release namespace is patch on this particular export Lease.
-    run("kubectl", "-n", LAB, "create", "serviceaccount", name)
-    objects = [
-        {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "Role", "metadata": meta,
-         "rules": [{"apiGroups": ["coordination.k8s.io"], "resources": ["leases"],
-                    "resourceNames": [name], "verbs": ["patch"]}]},
-        {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding", "metadata": meta,
-         "subjects": [{"kind": "ServiceAccount", "name": name, "namespace": LAB}],
-         "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": name}}]
-    for obj in objects:
-        run(*SYSTEM, "create", "-f", "-", data=json.dumps(obj))
+    enrollment = [{"namespace": LAB, "exportUID": driver.export.uid}]
+    run("helm", "upgrade", "tundra", "charts/tundra", "-n", "tundra-system", "--reuse-values",
+        "--set-json", "heartbeat.exports=" + json.dumps(enrollment), "--wait", "--timeout", "3m", timeout=200)
+    check_access(driver.export.uid)
+    meta = {"name": driver.name}
     lease = {"apiVersion": "coordination.k8s.io/v1", "kind": "Lease", "metadata": meta,
              "spec": {"leaseDurationSeconds": 7}}
     created = json.loads(run(*SYSTEM, "create", "-f", "-", "-o", "json", data=json.dumps(lease)))
@@ -40,19 +41,18 @@ def prepare(driver):
     driver.initial_version = created["metadata"]["resourceVersion"]
 
 
-def add_sidecar(spec, uid, lease_uid):
-    template = Template(Path("examples/standard-ha/heartbeat.yaml").read_text())
-    fragment = yaml.safe_load(template.substitute(
-        HEARTBEAT_ACCOUNT="tundra-ha-" + uid, TUNDRA_IMAGE=os.environ["TUNDRA_SIDECAR_IMAGE"],
-        LEASE_NAMESPACE="tundra-system", EXPORT_UID=uid, LEASE_UID=lease_uid))
-    sidecar, = fragment.pop("initContainers")
-    # Use the same API address as the guest agent for the partition test.
+def render(pod, uid, lease_uid):
+    bundle = {"writer": pod, "export": qemu.get(EXPORT),
+              "lease": json.loads(run(*SYSTEM, "get", "lease/tundra-ha-" + uid, "-o", "json")),
+              "config": json.loads(run(*SYSTEM, "get", "configmap/tundra-heartbeat-" + uid, "-o", "json"))}
+    rendered = json.loads(run("bin/render-heartbeat", "--release-namespace=tundra-system",
+                              "--export-uid=" + uid, "--lease-uid=" + lease_uid, data=json.dumps(bundle)))
+    # Route the sidecar through the same API address as the guest during partition.
+    sidecar = rendered["spec"]["initContainers"][-1]
+    require(sidecar["image"] == os.environ["TUNDRA_SIDECAR_IMAGE"], "unexpected chart image")
     sidecar["env"].extend([{"name": "KUBERNETES_SERVICE_HOST", "value": "192.168.241.1"},
                            {"name": "KUBERNETES_SERVICE_PORT", "value": "6443"}])
-    sidecar["imagePullPolicy"] = "Never"
-    spec["initContainers"].append(sidecar)
-    spec["volumes"].extend(fragment.pop("volumes"))
-    spec.update(fragment)
+    return rendered
 
 
 def assign(driver, pod):

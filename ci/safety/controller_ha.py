@@ -67,15 +67,17 @@ def writer(uid, name, node, run_id, lease_uid=None):
             "volumes": [{"name": d, "persistentVolumeClaim": {"claimName": d}} for d in ("data", "state")]
             + [{"name": "config", "configMap": {"name": resource}},
                {"name": "key", "secret": {"secretName": resource, "defaultMode": 0o400}}]}
-    if lease_uid:
-        fast.add_sidecar(spec, uid, lease_uid)
     meta = {"name": name}
     if node == "server-b":
         spec.update(schedulingGates=[{"name": GATE}],
                     tolerations=[{"key": GATE, "value": "only", "effect": "NoSchedule"}])
     else:
         meta["labels"] = {LABEL: uid}
-    return {"apiVersion": "v1", "kind": "Pod", "metadata": meta, "spec": spec}
+    pod = {"apiVersion": "v1", "kind": "Pod", "metadata": meta, "spec": spec}
+    if lease_uid:
+        meta["namespace"] = LAB
+        return fast.render(pod, uid, lease_uid)
+    return pod
 
 
 def validate_decision(previous, current, phase, intent):
