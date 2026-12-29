@@ -28,6 +28,20 @@ var _ = Describe("Standard HA admission", func() {
 		e.Spec.HAMode = "Standard"
 		Expect(apierrors.IsInvalid(k8sClient.Update(ctx, e))).To(BeTrue())
 	})
+	It("allows fast detection only on a new Standard HA export", func() {
+		e := standardExport("fast")
+		e.Spec.HAMode = ""
+		e.Spec.FastFailureDetection = true
+		Expect(apierrors.IsInvalid(k8sClient.Create(ctx, e, client.DryRunAll))).To(BeTrue())
+		for _, enabled := range []bool{false, true} {
+			e = standardExport("fast")
+			e.Spec.FastFailureDetection = enabled
+			Expect(k8sClient.Create(ctx, e)).To(Succeed())
+			Expect(e.Spec.FastFailureDetection).To(Equal(enabled))
+			e.Spec.FastFailureDetection = !enabled
+			Expect(apierrors.IsInvalid(k8sClient.Update(ctx, e))).To(BeTrue())
+		}
+	})
 	It("requires locking and rejects unknown modes and downgrade", func() {
 		e := standardExport("standard")
 		e.Spec.Locking = nil
