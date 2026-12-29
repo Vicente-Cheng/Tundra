@@ -15,7 +15,7 @@ import qemu
 import returning
 
 
-def publish(directory, journal):
+def publish(directory, journal, filename="journal.json"):
     # Cooperate with the provider's directory lock. Only this trusted lab
     # supervisor publishes decisions. The command channel cannot write them.
     fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
@@ -26,14 +26,18 @@ def publish(directory, journal):
             json.dump(journal, out)
             out.flush()
             os.fsync(out.fileno())
-        tmp.replace(directory / "journal.json")
+        tmp.replace(directory / filename)
         os.fsync(fd)
     finally:
         os.close(fd)
 
 
 def call(action, payload, reject=False):
-    child = subprocess.run(["bin/qemu-provider", action], text=True, input=json.dumps(payload),
+    binary = ["bin/qemu-provider"]
+    if os.environ.get("SCENARIO") == "controller":
+        binary = ["bin/tundra-fence", "--dir", str(Path(os.environ["TUNDRA_LAB"]) / "e51"),
+                  "--adapter", str(Path("ci/safety/fence_adapter.py").resolve()), "--namespace", "tundra-system"]
+    child = subprocess.run([*binary, action], text=True, input=json.dumps(payload),
                            stdout=subprocess.PIPE, timeout=210)
     require(child.returncode == (2 if reject else 0), f"{action} unexpected exit {child.returncode}")
     print(f"Fresh provider process {action}: {'rejected' if reject else 'OK'}", flush=True)

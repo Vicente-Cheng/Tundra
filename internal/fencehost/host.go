@@ -111,8 +111,8 @@ func (p *provider) invoke(ctx context.Context, action string, input []byte) erro
 }
 
 // RunFixture supplies the lab hardware boundary to the same transaction engine.
-func RunFixture(dir, id, namespace, action string, input []byte, hardware func(context.Context, *os.File, string, fencing.Operation) error) error {
-	p := provider{dir: dir, namespace: namespace, standard: id == "e51", hook: hardware}
+func RunFixture(dir, id, action string, input []byte, hardware func(context.Context, *os.File, string, fencing.Operation) error) error {
+	p := provider{dir: dir, standard: id == "e51", hook: hardware}
 	return p.execute(action, input, id)
 }
 

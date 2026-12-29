@@ -21,7 +21,7 @@ func hardware(ctx context.Context, dir *os.File, action string, op fencing.Opera
 		return err
 	}
 	script := "ci/safety/qemu.py"
-	if os.Getenv("SCENARIO") == "standard" || os.Getenv("SCENARIO") == "controller" {
+	if os.Getenv("SCENARIO") == "standard" {
 		script = "ci/safety/standard.py"
 	}
 	cmd := exec.CommandContext(ctx, "python3", "-Bu", script, action)
@@ -47,14 +47,10 @@ func run() error {
 		return err
 	}
 	lab := "e48"
-	if os.Getenv("SCENARIO") == "standard" || os.Getenv("SCENARIO") == "controller" {
+	if os.Getenv("SCENARIO") == "standard" {
 		lab = "e51"
 	}
-	namespace := ""
-	if os.Getenv("SCENARIO") == "controller" {
-		namespace = "tundra-system"
-	}
-	return fencehost.RunFixture(filepath.Join(root, lab), lab, namespace, os.Args[1], input, hardware)
+	return fencehost.RunFixture(filepath.Join(root, lab), lab, os.Args[1], input, hardware)
 }
 
 func main() {
