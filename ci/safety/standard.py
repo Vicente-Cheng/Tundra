@@ -126,6 +126,15 @@ def reset_clients(t, journal, record, op):
                 "partial client reset")
 
 
+def check_source(t, work, op):
+    old = op["Source"]
+    source = t.exporter(op["ExportUID"])
+    require(t.source_node() == (old["NodeUID"], "True") and source["metadata"]["uid"] == old["PodUID"]
+            and source["status"]["podIP"] == op["SourceIP"] and source["spec"]["nodeName"] == "server-a",
+            "changed source")
+    returning.check_owner(work, "server-a")
+
+
 def hardware(action, op):
     from disks import check_writer
     from power_loss import verify_guest
@@ -140,11 +149,19 @@ def hardware(action, op):
     require(digest == journal["SpecDigest"], "workload digest changed")
     verify_guest(Path("/proc") / (work / "server-b/pid").read_text().strip(), work / "server-b")
     if action in ("owner", "cut"):
-        source = t.exporter(op["ExportUID"])
-        require(t.source_node() == (old["NodeUID"], "True") and source["metadata"]["uid"] == old["PodUID"]
-                and source["status"]["podIP"] == op["SourceIP"] and source["spec"]["nodeName"] == "server-a",
-                "changed source")
-        returning.check_owner(work, "server-a")
+        if os.environ.get("TUNDRA_MANAGER_MODE") == "fast":
+            # The fault injector already killed the pinned guest. Recheck the
+            # exact attempt, process absence and both writer locks under flock.
+            require(os.environ["SCENARIO"] == "controller" and json.loads((directory / "loss.json").read_text()) == op
+                    and t.source_node() == (old["NodeUID"], "True")
+                    and t.exporter(op["ExportUID"])["metadata"]["uid"] == old["PodUID"]
+                    and not (Path("/proc") / (work / "server-a/pid").read_text().strip()).exists()
+                    and not (work / "server-a/return.pid").exists(), "unconfirmed source isolation")
+            unexpired(journal["Fence"]["Decision"])
+            check_writer(work, False)
+            print("E55 verified source loss and exclusive access to both disks", action)
+            return
+        check_source(t, work, op)
         if action == "cut":
             unexpired(journal["Fence"]["Decision"])
             stamps = t.cut_power()

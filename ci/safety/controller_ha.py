@@ -1,4 +1,4 @@
-"""E53 and E54 provider adapter. Only the deployed manager advances the policy."""
+"""E53 through E55 provider adapter. Only the deployed manager advances the policy."""
 
 from datetime import datetime, timezone
 import json
@@ -8,6 +8,7 @@ import threading
 import time
 import uuid
 
+import fast
 from fixture import LAB, require, run, wait
 from provider import call
 import returning
@@ -92,10 +93,11 @@ class ControllerLab:
 
     def __init__(self):
         mode = os.environ["TUNDRA_MANAGER_MODE"]
-        require(mode in ("restart", "steady"), "invalid manager mode")
+        require(mode in ("restart", "steady", "fast"), "invalid manager mode")
         self.restart_manager = mode == "restart"
         self.decisions = {}
-        self.experiment = "E53" if self.restart_manager else "E54"
+        self.fast = mode == "fast"
+        self.experiment = {"restart": "E53", "steady": "E54", "fast": "E55"}[mode]
 
     def journal(self):
         record = system_get("configmap/" + self.name)
@@ -131,6 +133,8 @@ class ControllerLab:
         export = self.export
         export.server = "pod/" + name
         pod = export.get(export.server)
+        if self.fast:
+            fast.start_probe(self, pod)
         uid = pod["metadata"]["uid"]
         container = pod["status"]["containerStatuses"][0]["containerID"]
 
@@ -242,5 +246,7 @@ class ControllerLab:
         status = self.export.get(EXPORT)["status"]
         require(status["ha"]["phase"] == "Available" and status["endpoint"]["server"] == self.export.address,
                 "controller did not restore the original endpoint")
+        if self.fast:
+            require(status["ha"]["leaseUID"] == self.lease_uid, "successor lost the pinned Lease")
         require(wait(leader) == self.manager, "manager changed before publication")
         print(self.experiment, "controller published the reserved run on the original ClusterIP", flush=True)

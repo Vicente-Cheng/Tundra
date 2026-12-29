@@ -6,9 +6,12 @@ from fixture import require
 
 
 def summary(experiment, timing, decisions):
-    detected, = [key for key in ("A Ready=Unknown", "A Ready=False") if key in timing]
-    stages = ["power cut", "fenced", detected, "out-of-service taint applied", "old Pod gone",
-              "RequestResets", "reset batch returned"]
+    if experiment == "E55":
+        stages = ["power cut", "disk locks released", "heartbeat expired", "fence proof verified"]
+    else:
+        detected, = [key for key in ("A Ready=Unknown", "A Ready=False") if key in timing]
+        stages = ["power cut", "fenced", detected, "out-of-service taint applied"]
+    stages.extend(["old Pod gone", "RequestResets", "reset batch returned"])
     if experiment == "E53":
         stages.extend(["manager restart requested", "manager rollout complete",
                        "new Lease holder observed", "new term confirmed"])
