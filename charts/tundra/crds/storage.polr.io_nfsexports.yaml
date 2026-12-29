@@ -52,6 +52,11 @@ spec:
                 x-kubernetes-validations:
                 - message: exportPath is immutable
                   rule: self == oldSelf
+              fastFailureDetection:
+                description: |-
+                  FastFailureDetection requires a provider-renewed writer Lease for readiness.
+                  Expiry signals suspicion only. The provider must still fence the writer.
+                type: boolean
               haMode:
                 default: Disabled
                 description: HAMode selects provider-controlled startup for a new
@@ -162,6 +167,12 @@ spec:
             - message: Standard HA must be selected at creation
               rule: (has(self.haMode) && self.haMode == 'Standard') == (has(oldSelf.haMode)
                 && oldSelf.haMode == 'Standard')
+            - message: Fast failure detection requires Standard HA
+              rule: '!has(self.fastFailureDetection) || !self.fastFailureDetection
+                || (has(self.haMode) && self.haMode == ''Standard'')'
+            - message: Fast failure detection must be selected at creation
+              rule: (has(self.fastFailureDetection) && self.fastFailureDetection)
+                == (has(oldSelf.fastFailureDetection) && oldSelf.fastFailureDetection)
           status:
             properties:
               conditions:
@@ -245,6 +256,10 @@ spec:
                   bindingDigest:
                     type: string
                   journalUID:
+                    type: string
+                  leaseUID:
+                    description: LeaseUID pins the provider heartbeat across renewals
+                      and writer changes.
                     type: string
                   operationID:
                     type: string
