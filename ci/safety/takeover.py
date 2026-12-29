@@ -1,4 +1,4 @@
-"""E51, E53 and E54. Run Standard HA decisions against the disposable QEMU lab."""
+"""E51 and E53 through E55. Run Standard HA decisions against the disposable QEMU lab."""
 
 from datetime import datetime, timedelta, timezone
 import json
@@ -9,6 +9,7 @@ import time
 import uuid
 
 from controller_ha import LABEL, writer
+import fast
 import fenced
 import latency
 from fixture import LAB, OTHER, require, wait
@@ -100,6 +101,9 @@ def exercise(t, export, control, original, probe):
     directory.mkdir(mode=0o700)
     attempt, run_id = str(uuid.uuid4()), str(uuid.uuid4())
     standby(t, export, run_id)
+    accelerated = driver and driver.fast
+    if accelerated:
+        fast.partition_check(t, driver, probe, work)
     old, pins, pair, plans, uid = fenced.inspect_source(t, export)
     other = (control.address, control.binding.pod)
     untouched = fenced.remote(t, "client-c", read=other)
@@ -110,16 +114,18 @@ def exercise(t, export, control, original, probe):
     identity = {"Operation": op, "SpecDigest": digest, "PlanDigest": qemu.plan_digest(plans)}
     enrollment = {"Fence": fence, "Plans": plans, "RunID": run_id,
                   "SpecDigest": digest, "PlanDigest": identity["PlanDigest"]}
+    t.k("exec", "holder", "--", "python3", "-c",
+        "import os,sys; f=open('/data/committed','x'); f.write(sys.argv[1]); f.flush(); os.fsync(f.fileno())",
+        attempt)
     if driver:
         driver.stop()
         enrollment["JournalUID"] = driver.uid
+    if accelerated:
+        detected = fast.inject_loss(t, driver, directory, op)
     publish(directory, enrollment)
     call("enroll", op)
     if driver:
         driver.enrolled()
-    t.k("exec", "holder", "--", "python3", "-c",
-        "import os,sys; f=open('/data/committed','x'); f.write(sys.argv[1]); f.flush(); os.fsync(f.fileno())",
-        attempt)
     call("fence", fence)
     start, exited, detached = json.loads((directory / "cut.json").read_text())
     require(start <= exited <= detached, "invalid power cut chronology")
@@ -129,9 +135,16 @@ def exercise(t, export, control, original, probe):
         timing[label] = ((stamp or time.monotonic_ns()) - origin) / 1e6
         print(f"{experiment} {label} at {timing[label]:.1f} ms after power cut")
 
-    mark("fenced", start, detached)
-    call("observe", op)
-    t.recover_dead_node(uid, old, mark)
+    if accelerated:
+        mark("disk locks released", start, detached)
+        mark("heartbeat expired", start, detected)
+        status = call("observe", op)
+        mark("fence proof verified")
+        fast.retire(t, op, status["Proof"], mark)
+    else:
+        mark("fenced", start, detached)
+        call("observe", op)
+        t.recover_dead_node(uid, old, mark)
     adopt(t, export, old, op)
     fenced.guard(t, export, pins)
     for node in fenced.CLIENTS:

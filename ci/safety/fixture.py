@@ -68,7 +68,7 @@ class Export:
             self.local_storage(node)
         self.create({"apiVersion": "storage.polr.io/v1alpha1", "kind": "NFSExport",
                      "metadata": {"name": "shared-files"},
-                     "spec": {**({"haMode": "Standard"} if driver else {}),
+                     "spec": {**({"haMode": "Standard", "fastFailureDetection": driver.fast} if driver else {}),
                               "source": {"persistentVolumeClaim": {"claimName": "data"}},
                               "exportPath": "/data", "readOnly": False,
                               "locking": {"enabled": True, "state": {"existingClaim": "state"}}}})

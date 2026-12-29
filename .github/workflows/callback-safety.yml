@@ -99,6 +99,9 @@ jobs:
           - scenario: controller
             manager: steady
             name: E54 / Standard HA with steady manager
+          - scenario: controller
+            manager: fast
+            name: E55 / fast detection under API partition and power loss
           - scenario: ordinary
             name: E49 / negative control for ordinary startup with missing reclaims
     name: Agent / ${{ matrix.name }}
@@ -154,6 +157,9 @@ jobs:
             kubectl -n tundra-lab get nfsexport/shared-files -o yaml || true
             kubectl -n tundra-system logs deployment/tundra --tail=60 || true
             kubectl -n tundra-system get leases || true
+            if [[ "$TUNDRA_MANAGER_MODE" == fast ]]; then
+              kubectl -n tundra-system logs -l tundra-lab=heartbeat --tail=15 || true
+            fi
           fi
           if [[ ( "$SCENARIO" == return || "$SCENARIO" == provider ) && -f "$TUNDRA_LAB/server-a/return.console" ]]; then
             tail -40 "$TUNDRA_LAB/server-a/return.console"
