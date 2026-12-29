@@ -32,6 +32,7 @@ type record struct {
 }
 
 type provider struct {
+	site           *site
 	namespace      string
 	standard       bool
 	hook           func(context.Context, *os.File, string, fencing.Operation) error
@@ -61,6 +62,11 @@ func (p *provider) enroll(ctx context.Context, op fencing.Operation) error {
 			return err
 		}
 		p.state.Coordinator = &c
+		if p.site != nil {
+			if err := p.site.reserve(op.ExportUID); err != nil {
+				return err
+			}
+		}
 	}
 	return p.commitProviderStep(ctx)
 }
@@ -98,7 +104,7 @@ func (p *provider) Fence(ctx context.Context, r fencing.FenceRequest) error {
 	if err := p.begin("fence"); err != nil {
 		return err
 	}
-	// The helper verifies the guest, pidfd exit and both released writer locks.
+	// The adapter must verify durable source isolation and both disk exclusions.
 	if err := p.hardware(ctx, "cut", op); err != nil {
 		return err
 	}
