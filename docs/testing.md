@@ -827,6 +827,43 @@ trials never sample a pending old-Pod mapping. The threshold is for
 triage. This standalone lab evaluates the rule, not automatic discovery
 or the [DaemonSet lifecycle](conntrack.md).
 
+### Controller-managed reconnects during failover
+
+E62 in [Callback safety](../.github/workflows/callback-safety.yml) runs
+the Helm controller and conntrack DaemonSet with two locking NFSExports
+in separate namespaces. Only client C runs the agent. Its reconnect set
+covers both Services even though the callback allowlist covers only
+the moving export. The observer reads the release's nftables table.
+It never installs the manual timeout helper.
+
+| Job | Transfer and timing origin |
+| --- | --- |
+| E62 planned | Cordon A and stop the ordinary exporter. Move both disks to B before the Deployment can start the replacement. Measure from the delete request. |
+| E54 + E62 power loss | Run the steady-manager Standard HA path below. Measure from the QEMU power cut, including node detection, fencing checks, authorized transport resets and admission. |
+
+The control export stays on B and uses separate local-path volumes. It
+warms the exporter image on B. Keep the original E44 planned job as the
+single-export comparison. Do not attribute differences in total recovery
+time to the timeout alone.
+
+1. Require an empty managed set, then the first ClusterIP and finally both
+   ClusterIPs. Verify the five-second TCP 2049 rule, its OUTPUT priority
+   and the original 120-second host SYN_SENT default.
+2. Sample membership and counters during the move with a 500 ms pause
+   between reads. Fail if either IP disappears at a sample, a counter
+   drops, or the target's sampled SYN_SENT lifetime exceeds five seconds.
+   A fast handshake can pass between samples. An empty `pending_s` means
+   no pending lifetime was observed.
+3. Require an increased shared SYN counter. Independently check that C's
+   NFS and NLM sockets now reach B with new kernel cookies. Both control
+   sockets must keep their original tuples and cookies. Check committed
+   data, original CSI mounts, both lock reclaims, exclusion until release
+   and subsequent acquisition. Inspect the control heartbeat gap and the
+   `E62 transfer` log alongside each job's first verified I/O.
+4. Delete the control export and require only the moving Service to
+   remain. Delete the last export and require the managed set to be empty
+   while the DaemonSet is still running.
+
 ### Standard HA takeover
 
 [Callback safety](../.github/workflows/callback-safety.yml) runs E51 on
