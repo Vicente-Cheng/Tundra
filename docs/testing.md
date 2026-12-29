@@ -820,3 +820,31 @@ They overlap the main timeline and should not be added to it.
 Both jobs include safety probes and provider checks on the critical path.
 Compare repeated runs with the same images. A single pair on separate
 runners cannot establish the cost of a restart or a recovery guarantee.
+
+### Fast failure detection
+
+E55 repeats the E54 steady-manager test with `spec.fastFailureDetection`
+enabled. A separate [probe](../ci/safety/heartbeat.py) on the active
+guest checks TCP 2049 and 4045 and renews the writer Lease every three
+seconds. The probe has no export disks and can patch only that named
+Lease. The exporter still has no service account token.
+
+- Block A's API path while preserving NFS traffic. Require heartbeat
+  expiry before Kubernetes marks the node unhealthy. Verify the same
+  disk owner, a fresh cross-client write and read, both locks, unchanged
+  transports, no transfer checkpoint and a gated successor. Restore the
+  API path and require the original writer to regain readiness.
+- Cut power to A and wait for the same signal before enrolling the
+  transfer. The [lab adapter](../ci/safety/fast.py) checks the pinned
+  guest, pidfd exit and both image locks. The provider rechecks the
+  operation, process absence and exclusive disk access under its lock.
+  Only after proof verification may this disposable lab remove the disk
+  label and retire the exact Pod with a UID precondition and zero grace.
+  No production controller path performs these actions.
+- Reuse E54 reset, admission, client and lock checks. Require a fresh
+  heartbeat from B on the original Lease before publishing readiness.
+
+Compare the power-cut-to-first-verified-I/O interval with E54 in the
+same workflow. A sub-minute recovery is the experimental target. The
+comparison includes both earlier detection and expedited, fenced Pod
+retirement. It cannot isolate the cost of either change.
