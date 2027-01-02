@@ -24,12 +24,12 @@ TUNDRA_EXPORTER_IMAGE=$(ci/release-exporter.sh pin)
 export TUNDRA_EXPORTER_IMAGE
 # A candidate manifest can be public before the stable tag exists.
 docker buildx imagetools inspect "$TUNDRA_EXPORTER_IMAGE"
-for version in v1.2.3 v1.2.4-rc.1; do
+for version in v0.3.0 v1.2.4-rc.1; do
   GITHUB_REF="refs/tags/$version"
   ci/publish-controller.sh "$registry/release"
   ci/test-publish-chart.sh
 done
-check_tags release "v1.2.3 v1.2.4-rc.1"
+check_tags release "v0.3.0 v1.2.4-rc.1"
 
 for ref in refs/pull/3/merge refs/heads/topic refs/tags/v1.2.invalid refs/tags/v01.2.3 refs/tags/v1.2.3-01; do
   if GITHUB_REF="$ref" ci/publish-controller.sh "$registry/rejected"; then
