@@ -31,10 +31,15 @@ func exerciseCSILocks(export api.NFSExport, first string, restart bool) {
 	if restart {
 		rounds = 1
 	}
-	exerciseRecovery(export, first, second, rounds)
+	exerciseRecovery(export, first, second, rounds, restartExporter)
 }
 
-func exerciseRecovery(export api.NFSExport, first, second string, rounds int) {
+func restartExporter(deployment string) {
+	GinkgoHelper()
+	kubectl("rollout", "restart", deployment)
+}
+
+func exerciseRecovery(export api.NFSExport, first, second string, rounds int, replace func(string)) {
 	GinkgoHelper()
 	ip := export.Status.Endpoint.Server
 	pv := bindCSI(export, "shared", "ReadWriteMany")
@@ -115,7 +120,7 @@ func exerciseRecovery(export api.NFSExport, first, second string, rounds int) {
 			GinkgoWriter.Printf("E38 cycle %d NFS SYN_SENT timeout %ss\n", i+1, seconds)
 		}
 		start := time.Now()
-		ready, grace, route := checkLockReclaim(export, clients)
+		ready, grace, route := checkLockReclaim(export, clients, replace)
 		route.NFTBefore = before
 		reclaimed := time.Now()
 		Expect(kubectl("get", "pod/holder", "-o", "jsonpath={.metadata.uid}")).To(Equal(holder))
@@ -226,7 +231,7 @@ func guestCommand(guest string, args ...string) string {
 	return command(string(script), "timeout", append(ssh, args...)...)
 }
 
-func checkLockReclaim(export api.NFSExport, clients int) (ready, grace time.Duration, route restartRoute) {
+func checkLockReclaim(export api.NFSExport, clients int, replace func(string)) (ready, grace time.Duration, route restartRoute) {
 	GinkgoHelper()
 	By("replacing the exporter while the CSI holder keeps both descriptors open")
 	name := "nfs-" + string(export.UID)
@@ -246,7 +251,7 @@ func checkLockReclaim(export api.NFSExport, clients int) (ready, grace time.Dura
 	// Recreate waits for the original writer to exit before reusing its state.
 	restart := time.Now()
 	route.StartMS = restart.UnixMilli()
-	kubectl("rollout", "restart", "deployment/"+name)
+	replace("deployment/" + name)
 	kubectl("rollout", "status", "deployment/"+name, "--timeout=150s")
 	ready = time.Since(restart)
 	replacement := pod()
