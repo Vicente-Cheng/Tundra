@@ -8,12 +8,19 @@ on:
   schedule:
     - cron: '17 19 * * *' # 03:17 Asia/Taipei
   workflow_dispatch:
+    inputs:
+      qualify:
+        description: Run release qualification without publishing packages
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   commits:
+    outputs:
+      qualify: ${{ steps.paths.outputs.qualify }}
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     steps:
@@ -26,6 +33,17 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 ci/check-commits.py "$BASE" "$HEAD_SHA"
+
+      - name: Select release qualification for changes to the gate or pin
+        id: paths
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          files=$(git diff --name-only "$BASE...$HEAD_SHA")
+          if grep -Eq '^([.]github/workflows/(ci|qualification)[.]yml|ci/(arcticwolf-release|release-exporter.sh|package-chart.sh|qualify.sh)|test/e2e/upgrade_test.go)$' <<< "$files"; then
+            echo "qualify=true" >> "$GITHUB_OUTPUT"
+          fi
 
   lint:
     runs-on: ubuntu-24.04
@@ -119,12 +137,22 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  publish-packages:
-    needs: e2e-nfs
+  qualification:
+    needs: [commits, e2e-nfs]
+    # The PR-only commit job is skipped for tags and manual runs.
     if: >-
-      github.event_name != 'pull_request' && !github.event.deleted &&
+      !cancelled() && needs.e2e-nfs.result == 'success' &&
+      (github.ref_type == 'tag' || inputs.qualify || needs.commits.outputs.qualify == 'true')
+    uses: ./.github/workflows/qualification.yml
+
+  publish-packages:
+    needs: [e2e-nfs, qualification]
+    if: >-
+      !cancelled() && needs.e2e-nfs.result == 'success' &&
+      github.event_name != 'pull_request' && !github.event.deleted && !inputs.qualify &&
       (github.ref == 'refs/heads/main' ||
-       (github.event_name == 'push' && github.event.created && startsWith(github.ref, 'refs/tags/v')))
+       (github.event_name == 'push' && github.event.created && startsWith(github.ref, 'refs/tags/v') &&
+        needs.qualification.result == 'success'))
     permissions:
       contents: read
       packages: write

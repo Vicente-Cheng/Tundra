@@ -53,7 +53,7 @@ spec:
 		Expect(kubectl("get", "service/"+name, "-o", "jsonpath={.spec.publishNotReadyAddresses}")).To(Equal("true"))
 		Expect(kubectl("get", "deployment/"+name, "-o",
 			`jsonpath={.spec.template.spec.initContainers[?(@.name=="wait-for-routing")].command[*]}`)).To(Equal("sleep 3"))
-		exerciseRecovery(export, remote, local, rounds)
+		exerciseRecovery(export, remote, local, rounds, restartExporter)
 		deleteExport(export)
 	})
 })

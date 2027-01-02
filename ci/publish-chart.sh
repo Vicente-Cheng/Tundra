@@ -50,7 +50,8 @@ helm install tundra $target/tundra --version $version --namespace tundra-system 
 
 ## Upgrade an existing installation
 
-Review your custom image and client settings and the [upgrade guide](https://github.com/$GITHUB_REPOSITORY/blob/v$version/README.md#upgrade-or-uninstall).
+Review the [upgrade guide](https://github.com/$GITHUB_REPOSITORY/blob/v$version/docs/upgrade.md).
+The commands below assume chart defaults. Pass reviewed client restrictions and other custom settings with \`-f\`.
 Helm leaves the installed CRD unchanged. Apply the new CRD before upgrading the controller.
 
 \`\`\`sh
@@ -62,4 +63,10 @@ NFSv3 locking is opt-in for ClusterIP exports. Existing exports keep \`nolock\` 
 [Check client and storage requirements](https://github.com/$GITHUB_REPOSITORY/blob/v$version/README.md#nfsv3-locking) before enabling it.
 Drain and unmount clients before changing modes. Recreate static CSI bindings before remounting.
 NOTES
+# Share the stable version guide with candidates on the same release line.
+guide="docs/v${version%%-*}.md"
+if [[ -f "$guide" ]]; then
+  printf '\n[Compatibility, upgrade changes and recovery limits](https://github.com/%s/blob/v%s/%s)\n' \
+    "$GITHUB_REPOSITORY" "$version" "$guide" >> "$out/notes.md"
+fi
 cat "$out/notes.md" >> "$GITHUB_STEP_SUMMARY"

@@ -30,6 +30,13 @@ grep -Fx -- "- ArcticWolf $arcticwolf: \`$TUNDRA_EXPORTER_IMAGE\`" "$out/notes.m
 grep -Fx "helm show crds $target/tundra --version $version | kubectl apply -f -" "$out/notes.md"
 grep -Fx "helm upgrade tundra $target/tundra --version $version -n tundra-system --wait" "$out/notes.md"
 grep -F "/blob/v$version/README.md#nfsv3-locking" "$out/notes.md"
+grep -F "/blob/v$version/docs/upgrade.md" "$out/notes.md"
+if [[ "$version" == 0.3.0 ]]; then
+  grep -F '/blob/v0.3.0/docs/v0.3.0.md' "$out/notes.md"
+elif grep -Fq '/docs/v0.3.0.md' "$out/notes.md"; then
+  echo "Unexpected v0.3.0 guide for $version" >&2
+  exit 1
+fi
 ci/test-create-release.sh
 
 # Retry the same publication, then attempt to replace it with a different revision.
