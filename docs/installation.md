@@ -9,14 +9,15 @@ reserved source ports by default.
 ## Install a published chart
 
 Choose a version from [GitHub Releases](https://github.com/Vicente-Cheng/Tundra/releases).
-The examples use `0.3.0-rc2` as a placeholder. Substitute an available
-version. Use the [upgrade procedure](upgrade.md) for an existing
+The example targets [v0.3.0 with ArcticWolf v0.1.0](v0.3.0.md).
+Set `VERSION` to an available chart version without the leading `v`.
+Use the [upgrade procedure](upgrade.md) for an existing
 installation. A published chart includes the CRD, RBAC and
 both tested images pinned by digest. Helm pulls it directly from GHCR.
 
 ```sh
 CHART=oci://ghcr.io/vicente-cheng/charts/tundra
-VERSION=0.3.0-rc2
+VERSION=0.3.0
 helm install tundra "$CHART" --version "$VERSION" \
   --namespace tundra-system --create-namespace --wait --timeout 3m
 kubectl -n tundra-system get deployment tundra
