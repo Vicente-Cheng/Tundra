@@ -2,7 +2,13 @@
 # Run on the disposable, single-node k3s runner after E13 uninstalls Tundra.
 set -euo pipefail
 : "${KUBECONFIG:?Expected the disposable k3s config}"
-chart="bin/tundra-$(helm show chart charts/tundra | awk '/^version:/ {print $2}').tgz"
+chart=${TUNDRA_RELEASE_CHART:-}
+overrides=()
+if [[ -z "$chart" ]]; then
+  chart="bin/tundra-$(helm show chart charts/tundra | awk '/^version:/ {print $2}').tgz"
+  overrides=(--set-string controller.image="tundra-controller:$(git rev-parse HEAD)"
+             --set-string exporter.image="$(cat bin/e2e-logs/image.txt)" --set-json 'exporter.clients=["*"]')
+fi
 ns=tundra-agent-test
 release=scope
 id=$(printf '%s/%s' "$ns" "$release" | sha256sum | cut -c1-12)
@@ -12,8 +18,7 @@ nft() { sudo -n nft -n "$@"; }
 global_timeout() { sysctl -n net.netfilter.nf_conntrack_tcp_timeout_syn_sent; }
 upgrade() {
   helm upgrade --install "$release" "$chart" -n "$ns" \
-    --set-string controller.image="tundra-controller:$(git rev-parse HEAD)" \
-    --set-string exporter.image="$(cat bin/e2e-logs/image.txt)" --set-json 'exporter.clients=["*"]' \
+    "${overrides[@]}" \
     --set conntrack.enabled="$1" --wait --timeout 3m
 }
 cleanup() {
