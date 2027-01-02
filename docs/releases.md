@@ -10,7 +10,7 @@ back by digest to verify its image ID. Only the publish job has
 
 | Event | Controller image tags |
 | --- | --- |
-| Push to `main`, manual CI on `main`, or daily CI at 03:17 Taipei time | `sha-<full commit SHA>` and `head` if the revision is still current |
+| Push to `main`, manual CI on `main` with qualification off, or daily CI at 03:17 Taipei time | `sha-<full commit SHA>` and `head` if the revision is still current |
 | Push a version tag such as `v1.2.3` or `v1.2.3-rc.1` | The matching version tag only |
 | Pull request | Test publication against a temporary registry on the runner. No GHCR push. |
 
@@ -38,6 +38,32 @@ rehearsal checks that the pinned manifest is accessible and tests the OCI
 chart with that digest. It can run before the upstream stable tag exists.
 The rehearsal does not establish that the stable tag matches the pin.
 
+## Qualify a candidate
+
+In **Actions → CI → Run workflow**, choose the candidate revision and
+enable **Run release qualification without publishing packages**. This
+mode does not push images, charts or releases. The primary job still checks
+development head on branches. The [qualification jobs](../.github/workflows/qualification.yml)
+check the stable ArcticWolf tag and use only its reviewed digest. They run
+on release tags and on PRs changing the gate, pin, packaging or upgrade test.
+
+All six jobs load the controller archive from the primary NFS job. They
+package the chart with a local controller reference and the pinned exporter.
+Publication replaces that local reference with the verified registry digest.
+
+- Fresh k3s N, N-1, N-2 and two-worker kind installs run direct NFS, static
+  CSI, PVC retention and E36. The newest k3s job also tests the opt-in
+  conntrack DaemonSet lifecycle.
+- On k3s N, E37b upgrades the checksum-verified v0.3.0-rc2 chart while a
+  CSI client holds both locks. The controller must roll out the new image.
+- A separate k3s N cluster runs E38 with ten exporter replacements, a
+  remote holder in QEMU and the original server node. This measures
+  same-node recovery. It does not exercise server failover.
+
+Review the six job results and their `qualification-*` artifacts. A skipped
+or incomplete run is insufficient evidence for promotion. New tags repeat
+the gate before package publication. See the [test cases](testing.md).
+
 ## Publish a release
 
 A maintainer chooses the version and pushes a **new Git tag** on a tested
@@ -63,7 +89,8 @@ For the command-line example, [CI](../.github/workflows/ci.yml) performs these s
 
 1. Run controller, lint and Helm checks. Verify the ArcticWolf tag against
    the committed pin, use its digest for the single-node NFS tests and
-   check the recorded test image against the pin before pushing either package.
+   check the recorded image against the pin. Require the qualification matrix
+   to pass before pushing either package.
 2. Publish the tested controller as `ghcr.io/vicente-cheng/tundra-controller:v0.1.0-rc.1`
    and verify its digest. The `head` tag stays unchanged.
 3. Stage a copy of the chart with version `0.1.0-rc.1`, appVersion
