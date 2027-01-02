@@ -20,8 +20,8 @@ if [[ -n "${TUNDRA_RELEASE_CHART:-}" && ( "$cluster" != k3s || ! -f "$TUNDRA_REL
   echo "Release tests require k3s and a local chart archive" >&2
   exit 2
 fi
-if [[ -n "${TUNDRA_UPGRADE_FROM:-}" && ( "$cluster" != k3s || ! -f "$TUNDRA_UPGRADE_FROM" || -n "${TUNDRA_RELEASE_CHART:-}" ) ]]; then
-  echo "Upgrade tests require k3s, a baseline chart archive and a source build" >&2
+if [[ -n "${TUNDRA_UPGRADE_FROM:-}" && ( "$cluster" != k3s || ! -f "$TUNDRA_UPGRADE_FROM" || -n "${TUNDRA_RECOVERY_ROUNDS:-}" ) ]]; then
+  echo "Upgrade tests require k3s, a baseline chart archive and no recovery loop" >&2
   exit 2
 fi
 sudo -n true
@@ -150,7 +150,13 @@ else
     exit 0
   fi
   if [[ -n "${TUNDRA_UPGRADE_FROM:-}" ]]; then
-    run_suite upgrade
+    if [[ -n "${TUNDRA_RELEASE_CHART:-}" ]]; then
+      export TUNDRA_EXPECTED_EXPORTER
+      TUNDRA_EXPECTED_EXPORTER=$(ci/release-exporter.sh pin)
+      run_suite upgrade-rc2
+    else
+      run_suite upgrade
+    fi
   fi
   run_suite state-pvc
 fi
