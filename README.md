@@ -82,13 +82,14 @@ PVC backed by a filesystem with Linux file handle support, such as ext4 or XFS.
 
 ### Install with Helm
 
-Install once per cluster. This example uses the
-[v0.3.0-rc2 prerelease](https://github.com/Vicente-Cheng/Tundra/releases/tag/v0.3.0-rc2).
-For an existing installation, follow the [upgrade guide](docs/upgrade.md).
+Install once per cluster. [Tundra v0.3.0](docs/v0.3.0.md) pairs with
+ArcticWolf v0.1.0. Check [published versions](https://github.com/Vicente-Cheng/Tundra/releases)
+before installing. If only the prerelease is available, use `0.3.0-rc2`
+for evaluation. For an existing installation, follow the [upgrade guide](docs/upgrade.md).
 
 ```sh
 helm install tundra oci://ghcr.io/vicente-cheng/charts/tundra \
-  --version 0.3.0-rc2 --namespace tundra-system --create-namespace \
+  --version 0.3.0 --namespace tundra-system --create-namespace \
   --wait --timeout 3m
 ```
 
@@ -154,7 +155,8 @@ conflicting locks on the same file. Before sharing writable data between
 applications that rely on `flock` or `fcntl`, review the
 [network and recovery storage requirements](docs/locking.md) and enable
 `spec.locking.enabled` on a ClusterIP export. Use the mount options from
-`status.endpoint`. Recovery tests cover planned restarts on the same node.
+`status.endpoint`. Tundra tests lock recovery on the same server node.
+v0.3.0 has no automatic fencing or [cross-node HA](docs/v0.3.0.md#recovery-boundaries).
 
 ## Upgrade or uninstall
 
