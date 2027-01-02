@@ -40,6 +40,7 @@ artifact from GitHub Actions for NFSExport status, events, and Pod logs.
 | E35 | Use an existing state PVC and verify that CSI clients exclude competing `flock` and `fcntl` locks until release. |
 | E36 | Verify NLM reclaim through CSI and a direct mount after replacing the exporter on the same node. |
 | E37 | Upgrade a v0.2.0-rc1 export with an open file, verify the original nolock endpoint, then enable and disable locking. |
+| E37b | Upgrade from v0.3.0-rc2 with live CSI locks. Check reclaim, peer exclusion, both PVC identities and the original data. |
 | E38 | Verify remote CSI lock recovery across exporter replacements on two independent Linux kernels. |
 | E39 | [Move data and state PVCs between two workers](#three-kernel-failover-lab) before starting a CSI holder on a third kernel. |
 | E40 | [Move the live exporter from A to B](#planned-failover) with the original CSI mount, both locks and verified I/O on C. |
