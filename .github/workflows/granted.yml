@@ -1,0 +1,78 @@
+name: NLM GRANTED
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/granted.yml
+      - ci/granted/**
+      - ci/failover/setup.sh
+      - ci/nlm/**
+      - ci/exporter-image.sh
+      - ci/setup-*.sh
+      - ci/nfs-csi-values.yaml
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      exporter: ${{ steps.resolve.outputs.exporter }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s ci/granted
+      - name: Resolve ArcticWolf head once for all cases
+        id: resolve
+        run: |
+          image=$(ci/exporter-image.sh)
+          echo "exporter=$image" >> "$GITHUB_OUTPUT"
+          echo "ArcticWolf $image" >> "$GITHUB_STEP_SUMMARY"
+
+  handoff:
+    needs: image
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scenario: E42-A
+            name: Pod IP
+          - scenario: E42-B
+            name: ClusterIP
+          - scenario: E42-C
+            name: ClusterIP polling control
+    name: ${{ matrix.scenario }} / ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      KUBECONFIG: ${{ github.workspace }}/bin/kubeconfig
+      TUNDRA_EXPORTER_IMAGE: ${{ needs.image.outputs.exporter }}
+      SCENARIO: ${{ matrix.scenario }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Prepare three kernels and NFS CSI
+        id: lab
+        run: |
+          ci/install-tool.sh helm
+          export PATH="$PWD/bin:$PATH"
+          ci/failover/setup.sh --csi-only
+          sudo apt-get install -y --no-install-recommends tcpdump
+      - name: Check blocking flock
+        run: ci/granted/run.sh "$SCENARIO" flock
+      - name: Check blocking fcntl with a fresh exporter
+        if: ${{ !cancelled() && steps.lab.outcome == 'success' }}
+        run: ci/granted/run.sh "$SCENARIO" fcntl
+      - name: Collect failure evidence
+        if: failure()
+        run: |
+          kubectl get pods,pvc,pv -A -o wide || true
+          for ns in granted-flock granted-fcntl; do
+            kubectl -n "$ns" logs deploy/nlm --tail=100 || true
+            kubectl -n "$ns" get events --sort-by=.metadata.creationTimestamp || true
+          done
