@@ -16,8 +16,8 @@ case "$cluster" in
   k3s|kind) ;;
   *) echo "Expected TUNDRA_CLUSTER=k3s or kind" >&2; exit 2 ;;
 esac
-if [[ -n "${TUNDRA_RELEASE_CHART:-}" && ( "$cluster" != k3s || ! -f "$TUNDRA_RELEASE_CHART" ) ]]; then
-  echo "Release tests require k3s and a local chart archive" >&2
+if [[ -n "${TUNDRA_RELEASE_CHART:-}" && ! -f "$TUNDRA_RELEASE_CHART" ]]; then
+  echo "Release tests require a local chart archive" >&2
   exit 2
 fi
 if [[ -n "${TUNDRA_UPGRADE_FROM:-}" && ( "$cluster" != k3s || ! -f "$TUNDRA_UPGRADE_FROM" || -n "${TUNDRA_RECOVERY_ROUNDS:-}" ) ]]; then
